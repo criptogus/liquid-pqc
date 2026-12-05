@@ -44,9 +44,9 @@ def main():
                 checks.append({'name': 'wheel_exists', 'exit_code': 1})
             else:
                 target = work / 'venv'
-                venv.EnvBuilder(with_pip=True, system_site_packages=True).create(target)
+                venv.EnvBuilder(with_pip=True).create(target)
                 python = str(target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))
-                if run('install_wheel', [python, '-m', 'pip', 'install', '--no-deps', '--ignore-installed', str(wheels[0])], work):
+                if run('install_wheel', [python, '-m', 'pip', 'install', str(wheels[0])], work):
                     clean = work / 'source'; clean.mkdir(); (clean / 'app.py').write_text('print("hello")\n')
                     code = ('import io,json,contextlib; from liquid_pqc.cli import main; '
                             'out=io.StringIO(); '\
@@ -87,6 +87,21 @@ source.write_text('import hashlib\\nhashlib.md5(\\n')
 assert scan_code('source').status == 'inconclusive'
 """
                     run('installed_wheel_python_ast', [python, '-c', code], work)
+                    code = """
+from pathlib import Path
+from liquid_pqc.code_scan import scan_code
+root = Path('js-source'); root.mkdir()
+source = root / 'app.tsx'
+source.write_text("import {createHash as h} from 'crypto'; const C=()=> <div>createECDH('example'){h('md5')}</div>;")
+result = scan_code(str(root))
+assert result.status == 'complete' and result.typescript_files_scanned == 1
+assert [f.rule_id for f in result.findings] == ['WEAK-HASH']
+source.write_text("// createHash('md5')\\nconst example = `createECDH('x')`; ")
+assert scan_code(str(root)).findings == []
+source.write_text('const = ;')
+assert scan_code(str(root)).status == 'inconclusive'
+"""
+                    run('installed_wheel_javascript_typescript_ast', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)

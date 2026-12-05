@@ -63,7 +63,7 @@ The scanner is and will remain free. For a **public "Quantum Ready" badge**, a f
 
 ## Limitations
 
-- Python files use import-aware AST analysis; other supported files use text patterns. Both have coverage limits and may produce false positives or miss unsupported APIs.
+- Python, JavaScript and TypeScript files use import-aware syntax-tree analysis; other supported files use text patterns. Both have coverage limits and may produce false positives or miss unsupported APIs.
 - ML-DSA certificates are not yet accepted by browsers, so a classical certificate is a low-severity warning, not a failure.
 
 Contributions are welcome. Licensed under Apache 2.0.
@@ -135,9 +135,9 @@ comparison was not performed) and a fingerprint on each code finding.
 Use the same `--path` scope in each checkout. Paths are relative to that scan root,
 so baselines are portable across machines; unrelated projects with identical paths
 and code are not distinguished. Fingerprints include the rule, severity, relative
-path and analysis evidence, hashed without storing source snippets. Python uses structural AST
+path and analysis evidence, hashed without storing source snippets. Python and JavaScript/TypeScript use structural AST
 evidence and resolved algorithm arguments; other files use the full matched source line/text.
-Line-number changes do not create new findings. Python formatting/comment-only edits
+Line-number changes do not create new findings. Python and JavaScript/TypeScript formatting/comment-only edits
 preserve fingerprints; changed calls, resolved algorithms or renamed files count as
 new. For text-pattern files, leading/trailing whitespace is ignored but other source
 text changes conservatively count as new. Repeated identical
@@ -239,7 +239,7 @@ for. Literal unreachable `if` branches are ignored. Executable files under `exam
 and `tests/` remain in scope: directory names never suppress risks automatically.
 Real parseable RSA/EC private keys embedded in Python string/bytes literals are still
 reported, even inside documentation, with redacted snippets. Placeholder PEM headers
-are not classified as real keys in Python. Other file types retain their existing
+are not classified as real keys in Python. Other text-pattern file types retain their existing
 text-based PEM detection.
 
 ### Coverage boundaries
@@ -252,7 +252,7 @@ asserting an imported API. Imported names are trusted as declared; local modules
 masquerading as standard libraries are not followed. Calls inside defined functions
 are examined even if the scanner cannot establish whether the functions run. Finding
 an algorithm constructor establishes use, not its business purpose or exploitability.
-Other languages/configurations still use regex heuristics, including their comments.
+Languages other than Python and JavaScript/TypeScript, and configuration files, still use regex heuristics, including their comments.
 
 Python syntax/encoding errors (including syntax newer than the scanning runtime)
 make the scan **inconclusive**, with no grade or exports. There is no silent regex
@@ -266,3 +266,52 @@ the refined findings and explicitly regenerate the baseline; do not automaticall
 approve the changed inventory. Python fingerprints use AST structure, preserving
 identity across comment/formatting edits while changing for relevant call/algorithm
 changes. SARIF still points to the actual source call line.
+
+
+## JavaScript and TypeScript AST precision
+
+Files ending in `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts` and `.cts`
+use Tree-sitter syntax trees. The scanner never runs Node, imports the inspected
+packages, or executes source code. Comments, example strings, regex literals,
+TypeScript type-only imports and JSX text do not establish crypto usage. Real
+parseable RSA/EC private keys embedded in strings or static templates remain
+findings and have redacted snippets. Executable calls inside template substitutions
+and JSX expressions are analyzed.
+
+Supported imports include ES default, namespace and named imports (with aliases)
+and unshadowed CommonJS `require` assigned to `const`, including object destructuring.
+The initial API scope is Node `crypto`/`node:crypto` and `jsonwebtoken`:
+
+- RSA key-pair generation and public encryption/private decryption.
+- ECDH and finite-field Diffie-Hellman constructors.
+- Explicit MD5/SHA-1 hashes and AES-128 cipher/decipher algorithms.
+- Explicit RSA/PSS/ECDSA JWT signing algorithms and verification allowlists.
+
+```typescript
+import { createHash as digest } from 'node:crypto';
+const algorithm: string = 'md5';
+digest(algorithm); // WEAK-HASH at the actual call line
+```
+
+Literal algorithms, simple `const` aliases and TypeScript casts are resolved within
+lexical scopes. Parameters and local declarations shadow imports. Assignments and
+property mutations conservatively invalidate the affected binding throughout the
+scope, including calls before the write. Mutable `let`/`var` aliases, dynamic imports,
+re-exports, wrappers, object mutation through aliases, module resolution, WebCrypto,
+`jose` fluent APIs and arbitrary data/control flow are not modeled. Calls inside
+functions are examined without proving reachability. Imported API names are trusted
+as declared. A `createSign` digest name alone does not establish the key type and
+therefore does not produce an RSA finding. This bounded analysis can miss risks;
+a complete scan is not proof of cryptographic safety.
+
+Syntax errors or unsupported syntax make the scan inconclusive (exit 2, no grade or
+new exports), with no regex fallback. JSON coverage separately counts JavaScript
+and TypeScript AST files. The parser/grammar versions are pinned for reproducibility
+and retain Python 3.9 compatibility; installation on Python versions without a
+Tree-sitter wheel requires a C compiler. No Node runtime is required.
+
+The JS/TS analysis version and pinned parser profile participate in the baseline
+hash. Baselines from earlier releases are incompatible: review the new inventory
+and regenerate explicitly. Structural fingerprints ignore comments, whitespace and
+line moves; relevant call/algorithm changes create new identities. SARIF retains
+repository-relative paths and actual call locations.
