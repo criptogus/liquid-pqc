@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+import stat
+from dataclasses import dataclass, field
+from bisect import bisect_right
 
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "dist", "build", "__pycache__", ".next", "vendor", "target"}
 EXTENSIONS = {".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".java", ".kt", ".go", ".rb", ".php", ".cs",
@@ -71,25 +73,77 @@ class CodeFinding:
     snippet: str
 
 
-def scan_path(root: str) -> list[CodeFinding]:
-    findings: list[CodeFinding] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-        for name in filenames:
+@dataclass
+class CodeScanResult:
+    findings: list[CodeFinding] = field(default_factory=list)
+    status: str = "complete"
+    files_seen: int = 0
+    files_eligible: int = 0
+    files_scanned: int = 0
+    files_skipped: int = 0
+    directories_skipped: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def scan_code(root: str) -> CodeScanResult:
+    """Report coverage within supported file types; never rate an empty/partial scan."""
+    result = CodeScanResult()
+    if not os.path.isdir(root):
+        result.status = "error"
+        result.errors.append("O caminho deve ser uma pasta existente.")
+        return result
+
+    def walk_error(exc):
+        result.errors.append(f"{exc.filename}: {exc.strerror}")
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=walk_error):
+        kept = [d for d in dirnames if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d))]
+        result.directories_skipped += len(dirnames) - len(kept)
+        dirnames[:] = sorted(kept)
+        for name in sorted(filenames):
+            result.files_seen += 1
             path = os.path.join(dirpath, name)
-            if os.path.splitext(name)[1].lower() not in EXTENSIONS and not name.endswith((".pem", ".key")):
+            eligible = (name == ".env" or name.startswith(".env.") or
+                        os.path.splitext(name)[1].lower() in EXTENSIONS | {".pem", ".key"})
+            if not eligible:
+                result.files_skipped += 1
                 continue
+            result.files_eligible += 1
             try:
-                if os.path.getsize(path) > MAX_FILE_BYTES:
-                    continue
-                with open(path, encoding="utf-8", errors="ignore") as fh:
-                    lines = fh.readlines()
-            except OSError:
+                if os.path.islink(path):
+                    raise OSError("link simbólico não examinado")
+                if not stat.S_ISREG(os.stat(path).st_mode):
+                    raise OSError("arquivo não regular não examinado")
+                with open(path, "rb") as fh:
+                    raw = fh.read(MAX_FILE_BYTES + 1)
+                if len(raw) > MAX_FILE_BYTES:
+                    raise ValueError("arquivo excede o limite de tamanho")
+                content = raw.decode("utf-8")
+            except (OSError, ValueError) as exc:
+                result.files_skipped += 1
+                result.errors.append(f"{os.path.relpath(path, root)}: {exc}")
                 continue
+            result.files_scanned += 1
             rel = os.path.relpath(path, root)
-            for number, text in enumerate(lines, 1):
-                for rule in RULES:
-                    if rule.pattern.search(text):
-                        findings.append(CodeFinding(rule.id, rule.severity, rule.title, rule.fix,
-                                                    rel, number, text.strip()[:160]))
-    return findings
+            lines = content.splitlines()
+            starts = [0] + [m.end() for m in re.finditer("\n", content)]
+            for rule in RULES:
+                seen_lines = set()
+                for match in rule.pattern.finditer(content):
+                    number = bisect_right(starts, match.start())
+                    if number in seen_lines:
+                        continue
+                    seen_lines.add(number)
+                    snippet = "[chave privada omitida]" if rule.id == "PEM-RSA-KEY" else lines[number - 1].strip()[:160]
+                    result.findings.append(CodeFinding(rule.id, rule.severity, rule.title, rule.fix,
+                                                       rel, number, snippet))
+    if result.errors or not result.files_scanned:
+        result.status = "inconclusive"
+        if not result.files_scanned:
+            result.errors.append("Nenhum arquivo elegível foi examinado.")
+    return result
+
+
+def scan_path(root: str) -> list[CodeFinding]:
+    """Compatibility API. Use scan_code for coverage and execution status."""
+    return scan_code(root).findings
