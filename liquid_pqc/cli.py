@@ -79,21 +79,21 @@ def _c(text: str, sev: str, use_color: bool) -> str:
 
 def print_report(tls, code, score: int | None, use_color: bool) -> None:
     letter = grade(score) if score is not None else None
-    print(f"\n{BOLD if use_color else ''}Liquid PQC — Prontidão Quântica{RESET if use_color else ''}")
+    print(f"\n{BOLD if use_color else ''}Liquid PQC — Quantum Readiness{RESET if use_color else ''}")
     print("=" * 44)
-    print(f"Nota: {letter}  ({score}/100)\n" if score is not None else "Resultado inconclusivo — sem nota.\n")
+    print(f"Grade: {letter}  ({score}/100)\n" if score is not None else "Inconclusive result — no grade.\n")
     if tls:
         if tls.error:
-            print(f"Site {tls.host}: análise inconclusiva ({tls.error})\n")
+            print(f"Site {tls.host}: inconclusive scan ({tls.error})\n")
         else:
-            print(f"Site {tls.host}: {tls.tls_version}, certificado {tls.cert_algorithm} {tls.cert_key_bits or ''} bits")
-            print(f"  Troca de chaves pós-quântica: {tls.pq_hybrid_group or 'não confirmada'}\n")
+            print(f"Site {tls.host}: {tls.tls_version}, certificate {tls.cert_algorithm} {tls.cert_key_bits or ''} bits")
+            print(f"  Post-quantum key exchange: {tls.pq_hybrid_group or 'not confirmed'}\n")
             for f in tls.findings:
                 print(f"  [{_c(f['severity'].upper(), f['severity'], use_color)}] {f['title']}")
                 print(f"      → {f['fix']}")
             print()
     if code is not None:
-        print(f"Código: {len(code)} ocorrência(s) de criptografia vulnerável")
+        print(f"Code: {len(code)} occurrence(s) of vulnerable cryptography")
         by_rule: dict[str, list] = {}
         for f in code:
             by_rule.setdefault(f.rule_id, []).append(f)
@@ -103,29 +103,29 @@ def print_report(tls, code, score: int | None, use_color: bool) -> None:
             for f in items[:3]:
                 print(f"      {f.file}:{f.line}  {f.snippet[:90]}")
             if len(items) > 3:
-                print(f"      … e mais {len(items) - 3}")
+                print(f"      … and {len(items) - 3} more")
             print(f"      → {f0.fix}")
         print()
     print("-" * 44)
-    print("Selo público, report completo e monitoramento mensal:")
+    print("Public badge, full report and monthly monitoring:")
     print(f"  {LIQUID_URL}\n")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="liquid-pqc",
-                                     description="Mede a prontidão do seu site e código contra computadores quânticos.")
-    parser.add_argument("--site", help="domínio para testar, ex.: suaempresa.com.br")
-    parser.add_argument("--path", help="pasta do código para varrer")
-    parser.add_argument("--json", action="store_true", help="saída em JSON")
-    parser.add_argument("--cbom", metavar="ARQUIVO", help="grava o inventário criptográfico (CycloneDX) neste arquivo")
-    parser.add_argument("--fail-under", type=int, metavar="N", help="sai com erro se a nota for menor que N (para CI)")
+                                     description="Measures how ready your website and code are for quantum computers.")
+    parser.add_argument("--site", help="domain to test, e.g. yourcompany.com")
+    parser.add_argument("--path", help="code folder to scan")
+    parser.add_argument("--json", action="store_true", help="output as JSON")
+    parser.add_argument("--cbom", metavar="FILE", help="write the cryptographic inventory (CycloneDX) to this file")
+    parser.add_argument("--fail-under", type=int, metavar="N", help="exit with an error if the score is below N (for CI)")
     parser.add_argument("--version", action="version", version=f"liquid-pqc {__version__}")
-    parser.add_argument("--openssl", default="openssl", help="executável OpenSSL 3.5+ para TLS PQ")
-    parser.add_argument("--cafile", help="arquivo de autoridades certificadoras confiáveis")
+    parser.add_argument("--openssl", default="openssl", help="OpenSSL 3.5+ executable for PQ TLS")
+    parser.add_argument("--cafile", help="trusted certificate authorities file")
     args = parser.parse_args(argv)
 
     if not args.site and not args.path:
-        parser.error("informe --site e/ou --path")
+        parser.error("provide --site and/or --path")
 
     tls = scan_host(args.site, openssl=args.openssl, cafile=args.cafile) if args.site else None
     scan = scan_code(args.path) if args.path else None
@@ -137,13 +137,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cbom:
         if incomplete:
-            print("CBOM não exportado: análise incompleta.", file=sys.stderr)
+            print("CBOM not exported: incomplete scan.", file=sys.stderr)
         else:
             try:
                 with open(args.cbom, "w", encoding="utf-8") as fh:
                     json.dump(build_cbom(tls, code or []), fh, indent=2, ensure_ascii=False)
             except OSError as exc:
-                print(f"Falha ao gravar CBOM: {exc}", file=sys.stderr)
+                print(f"Failed to write CBOM: {exc}", file=sys.stderr)
                 return 2
 
     if args.json:
@@ -156,8 +156,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print_report(tls, code, score, sys.stdout.isatty())
         if scan:
-            print(f"Cobertura: {scan.files_scanned}/{scan.files_eligible} arquivos elegíveis; "
-                  f"{scan.files_skipped} ignorados; {scan.directories_skipped} pastas excluídas.")
+            print(f"Coverage: {scan.files_scanned}/{scan.files_eligible} eligible files; "
+                  f"{scan.files_skipped} skipped; {scan.directories_skipped} excluded directories.")
             for error in scan.errors:
                 print(f"  {error}")
 

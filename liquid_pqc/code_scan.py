@@ -29,36 +29,36 @@ def _r(id_, sev, regex, title, fix):
 RULES = [
     _r("RSA-KEYGEN", "high",
        r"generate_private_key\s*\(\s*public_exponent|rsa\.GenerateKey|generateKeyPair(Sync)?\s*\(\s*['\"]rsa['\"]|KeyPairGenerator\.getInstance\s*\(\s*\"RSA\"|RSA\.generate\s*\(|ssh-keygen\s+-t\s+rsa",
-       "Geração de chave RSA (quebrável por computador quântico)",
-       "Para troca de chaves use ML-KEM (liboqs, OpenSSL 3.5+); para assinatura, ML-DSA. Em transição, use modo híbrido."),
+       "RSA key generation (breakable by a quantum computer)",
+       "For key exchange use ML-KEM (liboqs, OpenSSL 3.5+); for signatures, ML-DSA. During the transition, use hybrid mode."),
     _r("RSA-ENCRYPT", "high",
        r"PKCS1_OAEP|padding\.OAEP|publicEncrypt\s*\(|RSA/ECB/|RSA_PKCS1|rsa\.EncryptOAEP|rsa\.EncryptPKCS1",
-       "Criptografia RSA de dados ou chaves",
-       "Troque o encapsulamento RSA por ML-KEM-768 (híbrido com X25519) e AES-256-GCM para os dados."),
+       "RSA encryption of data or keys",
+       "Replace RSA key encapsulation with ML-KEM-768 (hybrid with X25519) and use AES-256-GCM for the data."),
     _r("ECDH", "high",
        r"\bECDH\b|createECDH\s*\(|ec\.ECDH\s*\(|X25519PrivateKey|ecdh\.P256|KeyAgreement\.getInstance\s*\(\s*\"(EC)?DH\"|diffie[-_]?hellman|createDiffieHellman",
-       "Troca de chaves Diffie-Hellman / ECDH clássica",
-       "Use troca híbrida X25519 + ML-KEM-768 (ex.: X25519MLKEM768 no TLS; liboqs ou Bouncy Castle no app)."),
+       "Classical Diffie-Hellman / ECDH key exchange",
+       "Use hybrid X25519 + ML-KEM-768 key exchange (e.g. X25519MLKEM768 in TLS; liboqs or Bouncy Castle in the app)."),
     _r("ECDSA-SIGN", "medium",
        r"\bECDSA\b|ec\.SECP256R1|ec\.SECP384R1|ecdsa\.Sign|SHA256withECDSA|['\"]ES256['\"]|['\"]ES384['\"]|secp256k1",
-       "Assinatura ECDSA (quebrável por computador quântico)",
-       "Planeje migrar para ML-DSA (FIPS 204). Assinaturas de longa duração (contratos, firmware) são prioridade."),
+       "ECDSA signature (breakable by a quantum computer)",
+       "Plan a migration to ML-DSA (FIPS 204). Long-lived signatures (contracts, firmware) are the priority."),
     _r("RSA-SIGN", "medium",
        r"['\"]RS256['\"]|['\"]RS512['\"]|['\"]PS256['\"]|SHA256withRSA|PKCS1v15\s*\(|createSign\s*\(",
-       "Assinatura RSA (ex.: JWT RS256)",
-       "Planeje migrar para ML-DSA; enquanto isso, prefira tokens de vida curta."),
+       "RSA signature (e.g. JWT RS256)",
+       "Plan a migration to ML-DSA; meanwhile, prefer short-lived tokens."),
     _r("WEAK-HASH", "low",
        r"\b(md5|sha1)\s*\(|createHash\s*\(\s*['\"](md5|sha1)['\"]|hashlib\.(md5|sha1)\b|MessageDigest\.getInstance\s*\(\s*\"(MD5|SHA-?1)\"",
-       "Hash fraco (MD5/SHA-1)",
-       "Use SHA-256 ou superior; o algoritmo de Grover reduz a margem de hashes curtos."),
+       "Weak hash (MD5/SHA-1)",
+       "Use SHA-256 or stronger; Grover's algorithm reduces the security margin of short hashes."),
     _r("AES-128", "low",
        r"aes-128|AES128|algorithms\.AES128|['\"]A128GCM['\"]",
-       "AES-128 (margem reduzida contra Grover)",
-       "Prefira AES-256 para dados de longa vida."),
+       "AES-128 (reduced margin against Grover)",
+       "Prefer AES-256 for long-lived data."),
     _r("PEM-RSA-KEY", "high",
        r"-----BEGIN RSA PRIVATE KEY-----|-----BEGIN EC PRIVATE KEY-----",
-       "Chave privada clássica gravada no repositório",
-       "Remova a chave do código, gire-a imediatamente e guarde em um cofre de segredos."),
+       "Classical private key committed to the repository",
+       "Remove the key from the code, rotate it immediately and store it in a secrets vault."),
 ]
 
 
@@ -90,7 +90,7 @@ def scan_code(root: str) -> CodeScanResult:
     result = CodeScanResult()
     if not os.path.isdir(root):
         result.status = "error"
-        result.errors.append("O caminho deve ser uma pasta existente.")
+        result.errors.append("The path must be an existing directory.")
         return result
 
     def walk_error(exc):
@@ -111,13 +111,13 @@ def scan_code(root: str) -> CodeScanResult:
             result.files_eligible += 1
             try:
                 if os.path.islink(path):
-                    raise OSError("link simbólico não examinado")
+                    raise OSError("symbolic link not scanned")
                 if not stat.S_ISREG(os.stat(path).st_mode):
-                    raise OSError("arquivo não regular não examinado")
+                    raise OSError("non-regular file not scanned")
                 with open(path, "rb") as fh:
                     raw = fh.read(MAX_FILE_BYTES + 1)
                 if len(raw) > MAX_FILE_BYTES:
-                    raise ValueError("arquivo excede o limite de tamanho")
+                    raise ValueError("file exceeds size limit")
                 content = raw.decode("utf-8")
             except (OSError, ValueError) as exc:
                 result.files_skipped += 1
@@ -134,13 +134,13 @@ def scan_code(root: str) -> CodeScanResult:
                     if number in seen_lines:
                         continue
                     seen_lines.add(number)
-                    snippet = "[chave privada omitida]" if rule.id == "PEM-RSA-KEY" else lines[number - 1].strip()[:160]
+                    snippet = "[private key redacted]" if rule.id == "PEM-RSA-KEY" else lines[number - 1].strip()[:160]
                     result.findings.append(CodeFinding(rule.id, rule.severity, rule.title, rule.fix,
                                                        rel, number, snippet))
     if result.errors or not result.files_scanned:
         result.status = "inconclusive"
         if not result.files_scanned:
-            result.errors.append("Nenhum arquivo elegível foi examinado.")
+            result.errors.append("No eligible files were scanned.")
     return result
 
 

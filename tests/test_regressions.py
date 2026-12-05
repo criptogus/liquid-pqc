@@ -89,7 +89,7 @@ def test_all_rule_families_and_tls_cbom_validate():
 def test_cbom_write_failure_returns_operational_error(tmp_path, capsys):
     (tmp_path / 'good.py').write_text('x=1')
     assert main(['--path', str(tmp_path), '--cbom', str(tmp_path / 'missing/out.json')]) == 2
-    assert 'Falha ao gravar CBOM' in capsys.readouterr().err
+    assert 'Failed to write CBOM' in capsys.readouterr().err
 
 
 def test_combined_partial_scan_cannot_inherit_tls_grade(tmp_path, capsys):
@@ -108,4 +108,4 @@ def test_named_pipe_is_not_opened(tmp_path):
     result = scan_code(str(tmp_path))
     assert result.status == 'inconclusive'
     assert result.files_scanned == 0
-    assert any('não regular' in error for error in result.errors)
+    assert any('non-regular' in error for error in result.errors)

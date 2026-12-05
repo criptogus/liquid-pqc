@@ -55,18 +55,18 @@ def probe_pq_group(host: str, group: int, port: int = 443, timeout: float = 8.0,
         proc = subprocess.run(command, input="", capture_output=True, text=True,
                               timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return ProbeResult(name, "inconclusive", f"{type(exc).__name__}: backend indisponível ou timeout")
+        return ProbeResult(name, "inconclusive", f"{type(exc).__name__}: backend unavailable or timed out")
     output = proc.stdout + "\n" + proc.stderr
     # -brief prints only after the handshake. Require trust, protocol and selected group.
     negotiated = re.search(r"(?:Negotiated TLS1[.]3 group|Server Temp Key):\s*" +
                            re.escape(name) + r"(?:\s|,|$)", output)
     if (proc.returncode == 0 and "CONNECTION ESTABLISHED" in output and
             "Protocol version: TLSv1.3" in output and "Verification: OK" in output and negotiated):
-        return ProbeResult(name, "supported", "Handshake TLS 1.3 autenticado concluído")
+        return ProbeResult(name, "supported", "Authenticated TLS 1.3 handshake completed")
     # A peer alert is evidence of rejection, not proof the server cannot support PQC.
     if re.search(r"(?:(?:sslv3|ssl/tls) alert handshake failure|(?:tlsv1|ssl/tls) alert protocol version)", output):
-        return ProbeResult(name, "rejected", "Servidor rejeitou a tentativa com este grupo")
-    return ProbeResult(name, "inconclusive", "Handshake não confirmado; verifique backend, rede e confiança do certificado")
+        return ProbeResult(name, "rejected", "Server rejected the attempt with this group")
+    return ProbeResult(name, "inconclusive", "Handshake not confirmed; check backend, network and certificate trust")
 
 
 def _cert_info(cert: x509.Certificate) -> tuple[str, int | None]:
@@ -90,12 +90,12 @@ def scan_host(target: str, port: int = 443, timeout: float = 8.0,
     try:
         parsed = urlsplit(target if "://" in target else "//" + target)
         if parsed.scheme and parsed.scheme not in ("http", "https"):
-            raise ValueError("esquema não suportado")
+            raise ValueError("unsupported URL scheme")
         if not parsed.hostname or parsed.username or parsed.password:
-            raise ValueError("domínio inválido")
+            raise ValueError("invalid host")
         host = parsed.hostname.encode("idna").decode("ascii")
         if any(c.isspace() for c in host):
-            raise ValueError("domínio inválido")
+            raise ValueError("invalid host")
         port = parsed.port or port
         result.host = host
         ctx = ssl.create_default_context(cafile=cafile)
@@ -122,7 +122,7 @@ def scan_host(target: str, port: int = 443, timeout: float = 8.0,
         if all(p.status == "rejected" for p in result.probes):
             result.status = "complete"
         else:
-            result.error = "Sondagem PQ inconclusiva: " + "; ".join(p.group + ": " + p.detail for p in result.probes)
+            result.error = "Inconclusive PQ probe: " + "; ".join(p.group + ": " + p.detail for p in result.probes)
     _build_findings(result)
     return result
 
@@ -131,32 +131,32 @@ def _build_findings(r: TlsResult) -> None:
     if r.pq_hybrid_group:
         r.findings.append({
             "id": "TLS-PQ-OK", "severity": "info",
-            "title": f"Troca de chaves pós-quântica híbrida ativa ({r.pq_hybrid_group})",
-            "fix": "Nada a fazer. Mantenha o servidor e a CDN atualizados.",
+            "title": f"Hybrid post-quantum key exchange enabled ({r.pq_hybrid_group})",
+            "fix": "Nothing to do. Keep your server and CDN up to date.",
         })
     elif r.status == "complete":
         r.findings.append({
             "id": "TLS-PQ-MISSING", "severity": "high",
-            "title": "Servidor rejeitou as tentativas de troca pós-quântica (ML-KEM híbrido)",
-            "fix": "Ative X25519MLKEM768: OpenSSL 3.5+, nginx/Caddy recentes ou CDN com PQC (Cloudflare já oferece). "
-                   "Isso protege o tráfego contra 'colete agora, decifre depois'.",
+            "title": "Server rejected the post-quantum key exchange attempts (hybrid ML-KEM)",
+            "fix": "Enable X25519MLKEM768: OpenSSL 3.5+, recent nginx/Caddy, or a CDN with PQC (Cloudflare already offers it). "
+                   "This protects traffic against 'harvest now, decrypt later'.",
         })
     if r.tls_version and r.tls_version != "TLSv1.3":
         r.findings.append({
             "id": "TLS-VERSION", "severity": "medium",
-            "title": f"Conexão negociada em {r.tls_version}",
-            "fix": "Habilite TLS 1.3; a troca de chaves pós-quântica só existe em TLS 1.3.",
+            "title": f"Connection negotiated with {r.tls_version}",
+            "fix": "Enable TLS 1.3; post-quantum key exchange is only available in TLS 1.3.",
         })
     alg = r.cert_algorithm or ""
     if alg.startswith("RSA") and (r.cert_key_bits or 0) < 2048:
         r.findings.append({
             "id": "CERT-RSA-WEAK", "severity": "high",
-            "title": f"Certificado RSA com chave curta ({r.cert_key_bits} bits)",
-            "fix": "Reemita o certificado com ECDSA P-256 ou RSA 3072+.",
+            "title": f"RSA certificate with a short key ({r.cert_key_bits} bits)",
+            "fix": "Reissue the certificate with ECDSA P-256 or RSA 3072+.",
         })
     r.findings.append({
         "id": "CERT-CLASSICAL", "severity": "low",
-        "title": f"Chave pública do certificado: {alg}",
-        "fix": "Esperado hoje: certificados ML-DSA ainda não são aceitos pelos navegadores. "
-               "Planeje a troca quando as autoridades certificadoras oferecerem.",
+        "title": f"Certificate public key: {alg}",
+        "fix": "Expected today: ML-DSA certificates are not yet accepted by browsers. "
+               "Plan the switch once certificate authorities offer them.",
     })
