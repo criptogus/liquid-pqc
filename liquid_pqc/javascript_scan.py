@@ -12,14 +12,17 @@ import tree_sitter_typescript
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from .python_scan import Observation, PEM
+from .javascript_crypto import (JOSE_BUILDERS, JOSE_SUBPATHS, JWT_SETTERS,
+                                jose_algorithm, jose_calls, webcrypto_calls)
 
-JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v1'
+JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v2'
 JAVASCRIPT_EXTENSIONS = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'}
 PARSER_PROFILE = {'tree-sitter': '0.23.2', 'javascript': '0.23.1', 'typescript': '0.23.2'}
-MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken'}
+MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken', 'jose': 'jose'}
+MODULES.update({'jose/' + path: 'jose' for path in JOSE_SUBPATHS})
 FUNCTIONS = {'function_declaration', 'function_expression', 'generator_function',
              'generator_function_declaration', 'arrow_function', 'method_definition'}
-SCOPES = FUNCTIONS | {'statement_block', 'catch_clause', 'for_statement', 'for_in_statement', 'class_body'}
+SCOPES = FUNCTIONS | {'statement_block', 'catch_clause', 'for_statement', 'for_in_statement', 'class_body', 'class', 'class_declaration'}
 
 
 def field(node, name):
@@ -88,21 +91,28 @@ def canonical(node):
 
 class Analyzer:
     def __init__(self):
-        self.bindings = {'require': 'require'}
+        self.bindings = {'require': 'require', 'crypto': 'webcrypto',
+                         'globalThis': 'global', 'window': 'global', 'self': 'global'}
         self.constants = {}
         self.observations = []
         self.invalid = set()
+        self.builders = {}
+        self.builder_invalid = set()
 
     def resolve(self, node):
         if not node:
             return None
         if node.type == 'identifier':
-            return self.bindings.get(text(node))
+            qualified = self.bindings.get(text(node))
+            return {'crypto.webcrypto': 'webcrypto', 'crypto.subtle': 'webcrypto.subtle',
+                    'global.crypto': 'webcrypto'}.get(qualified, qualified)
         if node.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
             return self.resolve(children(node)[0])
         if node.type == 'member_expression':
             parent = self.resolve(field(node, 'object'))
-            return parent + '.' + text(field(node, 'property')) if parent else None
+            qualified = parent + '.' + text(field(node, 'property')) if parent else None
+            return {'global.crypto': 'webcrypto', 'crypto.webcrypto': 'webcrypto',
+                    'crypto.subtle': 'webcrypto.subtle'}.get(qualified, qualified)
         if node.type == 'call_expression' and self.resolve(field(node, 'function')) == 'require':
             args = children(field(node, 'arguments'))
             return MODULES.get(string_value(args[0])) if len(args) == 1 else None
@@ -115,14 +125,25 @@ class Analyzer:
             return self.constants.get(text(node))
         if node.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
             return self.literal(children(node)[0])
+        if node.type == 'number':
+            raw = text(node).replace('_', '')
+            try:
+                return int(raw, 0) if raw.lower().startswith(('0x', '0o', '0b')) else float(raw)
+            except ValueError:
+                return None
         if node.type == 'array':
             return [self.literal(c) for c in children(node)]
         if node.type == 'object':
             result = {}
             for pair in children(node):
+                if pair.type == 'shorthand_property_identifier':
+                    result[text(pair)] = self.constants.get(text(pair))
+                    continue
                 if pair.type != 'pair':
-                    return None  # Spread or shorthand properties are not resolved.
+                    return None  # Spreads and methods are not resolved.
                 key = field(pair, 'key')
+                if key.type not in {'property_identifier', 'string', 'number'}:
+                    return None  # A computed key could overwrite a known property.
                 result[string_value(key) or text(key)] = self.literal(field(pair, 'value'))
             return result
         return string_value(node)
@@ -131,6 +152,7 @@ class Analyzer:
         if name not in self.invalid:
             self.bindings[name] = api
             self.constants[name] = value
+            self.builders.pop(name, None)
 
     def prepare(self, node, function_scope=False):
         """Predeclare lexical names and invalidate writes conservatively.
@@ -141,7 +163,8 @@ class Analyzer:
         pending = list(children(node))
         while pending:
             child = pending.pop()
-            if child.type in {'function_declaration', 'generator_function_declaration', 'class_declaration'}:
+            if child.type in {'function_declaration', 'generator_function_declaration', 'class_declaration',
+                              'internal_module', 'enum_declaration'}:
                 self.bind(text(field(child, 'name')))
             if child.type == 'variable_declarator':
                 for name in pattern_names(field(child, 'name')):
@@ -161,15 +184,69 @@ class Analyzer:
                         for name in pattern_names(field(declaration, 'name')):
                             self.bind(name)
                 pending.extend(children(child))
+        aliases = []
         for child in walk(node):
-            if child.type in {'assignment_expression', 'augmented_assignment_expression', 'update_expression'}:
+            if child.type == 'variable_declarator':
+                name, value = field(child, 'name'), field(child, 'value')
+                if name and value and name.type == value.type == 'identifier':
+                    aliases.append((text(name), text(value)))
+            if child.type == 'call_expression':
+                function = field(child, 'function')
+                if function and function.type == 'member_expression':
+                    receiver = field(function, 'object')
+                    if receiver.type == 'identifier' and text(field(function, 'property')) not in {'sign', 'encrypt'}:
+                        self.builder_invalid.add(text(receiver))
+            loop_write = child.type == 'for_in_statement' and not any(c.type in {'let', 'const'} for c in child.children)
+            if loop_write or child.type in {'assignment_expression', 'augmented_assignment_expression', 'update_expression'}:
                 target = field(child, 'left') or field(child, 'argument')
                 while target and target.type in {'member_expression', 'subscript_expression'}:
                     target = field(target, 'object')
                 for name in pattern_names(target):
                     self.invalid.add(name)
+                    if name in {'crypto', 'globalThis', 'window', 'self'}:
+                        self.invalid.update({'crypto', 'globalThis', 'window', 'self'})
                     self.bindings[name] = None
                     self.constants[name] = None
+
+        # Direct const aliases share objects; a write invalidates both names.
+        for invalid in (self.invalid, self.builder_invalid):
+            changed = True
+            while changed:
+                changed = False
+                for left, right in aliases:
+                    if (left in invalid or right in invalid) and not {left, right} <= invalid:
+                        invalid.update((left, right)); changed = True
+        for name in self.invalid:
+            self.bindings[name] = None
+            self.constants[name] = None
+            self.builders.pop(name, None)
+
+    def builder(self, node):
+        """Resolve a bounded fluent expression, not arbitrary method chains."""
+        if not node:
+            return None
+        if node.type == 'identifier':
+            return self.builders.get(text(node)) if text(node) not in self.builder_invalid else None
+        if node.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
+            return self.builder(children(node)[0])
+        if node.type == 'new_expression':
+            api = self.resolve(field(node, 'constructor'))
+            if api and api.startswith('jose.') and api[5:] in JOSE_BUILDERS:
+                return (api[5:], None)
+        if node.type == 'call_expression':
+            function = field(node, 'function')
+            if function and function.type == 'member_expression':
+                state = self.builder(field(function, 'object'))
+                if state:
+                    kind, header = state
+                    method = text(field(function, 'property'))
+                    args = children(field(node, 'arguments'))
+                    if method == 'setProtectedHeader' and header is None and len(args) == 1:
+                        value = self.literal(args[0])
+                        return (kind, value) if isinstance(value, dict) else None
+                    if kind in {'SignJWT', 'EncryptJWT'} and method in JWT_SETTERS:
+                        return state
+        return None
 
     def import_names(self, node):
         source = MODULES.get(string_value(field(node, 'source')))
@@ -178,7 +255,7 @@ class Analyzer:
         clause = next((c for c in children(node) if c.type == 'import_clause'), None)
         for child in children(clause):
             if child.type == 'identifier':
-                self.bind(text(child), source)
+                self.bind(text(child), source if source != 'jose' else None)
             elif child.type == 'namespace_import':
                 self.bind(text(children(child)[-1]), source)
             elif child.type == 'named_imports':
@@ -186,16 +263,39 @@ class Analyzer:
                     if any(c.type == 'type' for c in spec.children):
                         continue
                     name = text(field(spec, 'name'))
-                    self.bind(text(field(spec, 'alias')) or name, (source if name == 'default' else source + '.' + name) if source else None)
+                    imported = None
+                    if source:
+                        imported = source + '.' + name if name != 'default' else (source if source != 'jose' else None)
+                    self.bind(text(field(spec, 'alias')) or name, imported)
 
-    def emit(self, rule, node, api, detail=None):
-        self.observations.append(Observation(rule, node.start_point.row + 1,
+    def emit(self, rule, node, api, detail=None, location=None):
+        self.observations.append(Observation(rule, (location or node).start_point.row + 1,
                                              repr((api, detail, canonical(node)))))
 
     def call(self, node):
         api = self.resolve(field(node, 'function'))
         args = children(field(node, 'arguments'))
-        first = self.literal(args[0]) if args else None
+        values = [self.literal(arg) for arg in args]
+        if api and api.startswith('webcrypto.subtle.'):
+            for rule, detail in webcrypto_calls(api.removeprefix('webcrypto.subtle.'), values):
+                self.emit(rule, node, api, detail)
+        for rule, detail in jose_calls(api, values):
+            self.emit(rule, node, api, detail)
+        function = field(node, 'function')
+        if function and function.type == 'member_expression':
+            state = self.builder(field(function, 'object'))
+            method = text(field(function, 'property'))
+            if state and args:
+                kind, header = state
+                signing = kind in {'SignJWT', 'CompactSign', 'FlattenedSign'}
+                if header is not None and method == ('sign' if signing else 'encrypt'):
+                    fields = [('alg', 'signature')] if signing else [('alg', 'management'), ('enc', 'content')]
+                    for key, context in fields:
+                        rule = jose_algorithm(header.get(key), context)
+                        if rule:
+                            self.emit(rule, node, 'jose.' + kind + '.' + method,
+                                      (key, header.get(key)), field(function, 'property'))
+        first = values[0] if values else None
         algorithm = first.lower() if isinstance(first, str) else ''
         rule = None
         if api == 'crypto.createHash' and algorithm in {'md5', 'sha1', 'sha-1'}:
@@ -225,24 +325,30 @@ class Analyzer:
 
     def visit(self, node):
         if node.type in SCOPES or node.type == 'program':
-            old = self.bindings, self.constants, self.invalid
+            old = self.bindings, self.constants, self.invalid, self.builders, self.builder_invalid
             self.bindings, self.constants, self.invalid = self.bindings.copy(), self.constants.copy(), self.invalid.copy()
+            self.builders, self.builder_invalid = self.builders.copy(), self.builder_invalid.copy()
             self.prepare(node, node.type in FUNCTIONS or node.type == 'program')
-            if node.type in FUNCTIONS or node.type == 'catch_clause':
+            if node.type in FUNCTIONS | {'catch_clause', 'for_in_statement', 'class', 'class_declaration'}:
                 parameters = field(node, 'parameters') or field(node, 'parameter')
+                if node.type == 'for_in_statement':
+                    parameters = field(node, 'left')
                 for name in pattern_names(parameters):
                     self.bindings[name] = None
                     self.constants[name] = None
+                    self.builders.pop(name, None)
                 name = field(node, 'name')
                 if name:
                     self.bindings[text(name)] = None
+                    self.constants[text(name)] = None
+                    self.builders.pop(text(name), None)
             if node.type == 'program':
                 for child in children(node):
                     if child.type == 'import_statement':
                         self.import_names(child)
             for child in children(node):
                 self.visit(child)
-            self.bindings, self.constants, self.invalid = old
+            self.bindings, self.constants, self.invalid, self.builders, self.builder_invalid = old
             return
         if node.type == 'import_statement':
             self.import_names(node)
@@ -256,7 +362,10 @@ class Analyzer:
             if node.parent.type == 'lexical_declaration' and any(c.type == 'const' for c in node.parent.children):
                 api = self.resolve(value)
                 if name.type == 'identifier':
+                    state = self.builder(value)
                     self.bind(text(name), api, self.literal(value))
+                    if state and text(name) not in self.invalid | self.builder_invalid:
+                        self.builders[text(name)] = state
                 elif name.type == 'object_pattern':
                     for pair in children(name):
                         if pair.type == 'shorthand_property_identifier_pattern':
