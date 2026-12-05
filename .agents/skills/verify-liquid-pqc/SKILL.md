@@ -8,8 +8,9 @@ Use the repository's existing `scripts/validate.py`; do not replace it with a pa
 1. Install the project with its `test` extra in an isolated Python environment.
 2. Provide an explicit OpenSSL executable supporting X25519MLKEM768 and SecP256r1MLKEM768.
 3. Run `python scripts/validate.py --openssl /path/to/openssl --output /path/to/report.json` from this repository.
-4. Read the aggregate report. Exit 0 means checks passed; 1 means checks failed; 2 means runner failure. Empty collections and skipped tests must not qualify as success.
-5. Inspect the diff for unsupported security claims, lost coverage/evidence and privacy regressions. Tests do not replace semantic review or authorize publication.
-6. Record the actual test count, packaging result, OpenSSL version and limitations in the PR. Check remote CI on the final commit.
+4. Confirm the installed-wheel baseline/SARIF flow also passed: existing risks stay visible, new risks return 1, and incomplete scans return 2 without replacing exports. Validate SARIF against the vendored schema and retain repository-relative locations.
+5. Read the aggregate report. Exit 0 means checks passed; 1 means checks failed; 2 means runner failure. Empty collections and skipped tests must not qualify as success.
+6. Inspect the diff for unsupported security claims, lost coverage/evidence and privacy regressions. Tests do not replace semantic review or authorize publication.
+7. Record the actual test count, packaging result, OpenSSL version and limitations in the PR. Check remote CI on the final commit.
 
 The runner uses generated local certificates and local servers, never a public site. A real PQ handshake with verified hostname and trust is required. Do not disable trust validation, silently skip unavailable OpenSSL capabilities or interpret execution failures as a passing readiness grade.

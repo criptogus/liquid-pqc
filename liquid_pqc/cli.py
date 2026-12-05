@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import sys
 import uuid
 from collections import Counter
@@ -12,6 +13,7 @@ from datetime import datetime, timezone
 from . import __version__
 from .code_scan import scan_code
 from .tls_scan import scan_host
+from .reporting import load_baseline, make_baseline, compare_baseline, build_sarif, write_json
 
 PENALTY = {"high": 25, "medium": 10, "low": 3, "info": 0}
 LIQUID_URL = "https://liquidplatform.org/quantum?utm_source=liquid-pqc&utm_medium=cli"
@@ -122,32 +124,68 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=f"liquid-pqc {__version__}")
     parser.add_argument("--openssl", default="openssl", help="OpenSSL 3.5+ executable for PQ TLS")
     parser.add_argument("--cafile", help="trusted certificate authorities file")
+    parser.add_argument("--baseline", metavar="FILE", help="compare code risks with a reviewed baseline")
+    parser.add_argument("--write-baseline", metavar="FILE", help="save a baseline from a complete code scan")
+    parser.add_argument("--fail-on-new", action="store_true", help="exit 1 for new code risks (requires --baseline)")
+    parser.add_argument("--sarif", metavar="FILE", help="export all code findings as SARIF 2.1.0")
+    parser.add_argument("--sarif-root", metavar="DIR", help="repository root for SARIF paths (default: current directory)")
     args = parser.parse_args(argv)
 
     if not args.site and not args.path:
         parser.error("provide --site and/or --path")
 
+    if (args.baseline or args.write_baseline or args.sarif) and not args.path:
+        parser.error("baseline and SARIF options require --path; they describe code risks only")
+    if args.fail_on_new and not args.baseline:
+        parser.error("--fail-on-new requires --baseline")
+    if args.baseline and args.write_baseline:
+        parser.error("compare and write baselines in separate invocations")
+    if args.sarif_root and not args.sarif:
+        parser.error("--sarif-root requires --sarif")
+    outputs = [p for p in (args.sarif, args.write_baseline, args.cbom) if p]
+    resolved_outputs = [Path(p).resolve() for p in outputs]
+    if len(set(resolved_outputs)) != len(resolved_outputs):
+        parser.error("output files must have distinct paths")
+    if args.baseline and Path(args.baseline).resolve() in resolved_outputs:
+        parser.error("an output cannot overwrite the input baseline")
+    baseline = None
+    try:
+        if args.baseline:
+            baseline = load_baseline(args.baseline)
+        if args.sarif:
+            Path(args.path).resolve().relative_to(Path(args.sarif_root or Path.cwd()).resolve())
+    except (OSError, ValueError) as exc:
+        print(f"Invalid baseline or SARIF scope: {exc}", file=sys.stderr)
+        return 2
+
     tls = scan_host(args.site, openssl=args.openssl, cafile=args.cafile) if args.site else None
-    scan = scan_code(args.path) if args.path else None
+    scan = scan_code(args.path, exclude_files=outputs + ([args.baseline] if args.baseline else [])) if args.path else None
     code = scan.findings if scan else None
     incomplete = bool((tls and (tls.error or tls.status != "complete")) or
                       (scan and scan.status != "complete"))
     severities = [f["severity"] for f in (tls.findings if tls else [])] + [f.severity for f in (code or [])]
     score = None if incomplete else compute_score(severities)
 
-    if args.cbom:
-        if incomplete:
-            print("CBOM not exported: incomplete scan.", file=sys.stderr)
-        else:
-            try:
-                with open(args.cbom, "w", encoding="utf-8") as fh:
-                    json.dump(build_cbom(tls, code or []), fh, indent=2, ensure_ascii=False)
-            except OSError as exc:
-                print(f"Failed to write CBOM: {exc}", file=sys.stderr)
-                return 2
+    comparison, states = (None, None)
+    if not incomplete:
+        try:
+            if baseline is not None:
+                comparison, states = compare_baseline(code, baseline)
+            if args.sarif:
+                write_json(args.sarif, build_sarif(code, args.path, args.sarif_root or str(Path.cwd()), states))
+            if args.cbom:
+                write_json(args.cbom, build_cbom(tls, code or []))
+            if args.write_baseline:
+                write_json(args.write_baseline, make_baseline(code))
+        except (OSError, ValueError) as exc:
+            print(f"Failed to write CBOM, baseline or SARIF: {exc}", file=sys.stderr)
+            return 2
+    elif outputs:
+        print("Reports not exported: incomplete scan.", file=sys.stderr)
 
     if args.json:
-        print(json.dumps({"schema_version": "1.1", "status": "inconclusive" if incomplete else "complete",
+        print(json.dumps({"schema_version": "1.2", "status": "inconclusive" if incomplete else "complete",
+                          "baseline": comparison,
                           "score": score, "grade": grade(score) if score is not None else None,
                           "coverage": {k: v for k, v in asdict(scan).items() if k != "findings"} if scan else None,
                           "tls": asdict(tls) if tls else None,
@@ -155,6 +193,9 @@ def main(argv: list[str] | None = None) -> int:
                           "report_url": LIQUID_URL}, indent=2, ensure_ascii=False))
     else:
         print_report(tls, code, score, sys.stdout.isatty())
+        if comparison is not None:
+            print(f"Baseline: {comparison['new']} new, {comparison['unchanged']} unchanged, "
+                  f"{comparison['absent']} not observed in this scan.")
         if scan:
             print(f"Coverage: {scan.files_scanned}/{scan.files_eligible} eligible files; "
                   f"{scan.files_skipped} skipped; {scan.directories_skipped} excluded directories.")
@@ -163,6 +204,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if incomplete:
         return 2
+    if args.fail_on_new and comparison["new"]:
+        return 1
     if args.fail_under is not None and score < args.fail_under:
         return 1
     return 0
