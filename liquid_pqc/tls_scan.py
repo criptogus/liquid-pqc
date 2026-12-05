@@ -165,32 +165,32 @@ def _build_findings(r: TlsResult) -> None:
     if r.pq_hybrid_group:
         r.findings.append({
             "id": "TLS-PQ-OK", "severity": "info",
-            "title": f"Troca de chaves pós-quântica híbrida ativa ({r.pq_hybrid_group})",
-            "fix": "Nada a fazer. Mantenha o servidor e a CDN atualizados.",
+            "title": f"Hybrid post-quantum key exchange enabled ({r.pq_hybrid_group})",
+            "fix": "Nothing to do. Keep your server and CDN up to date.",
         })
     else:
         r.findings.append({
             "id": "TLS-PQ-MISSING", "severity": "high",
-            "title": "Servidor não aceita troca de chaves pós-quântica (ML-KEM híbrido)",
-            "fix": "Ative X25519MLKEM768: OpenSSL 3.5+, nginx/Caddy recentes ou CDN com PQC (Cloudflare já oferece). "
-                   "Isso protege o tráfego contra 'colete agora, decifre depois'.",
+            "title": "Server does not accept post-quantum key exchange (hybrid ML-KEM)",
+            "fix": "Enable X25519MLKEM768: OpenSSL 3.5+, recent nginx/Caddy, or a CDN with PQC (Cloudflare already offers it). "
+                   "This protects traffic against 'harvest now, decrypt later'.",
         })
     if r.tls_version and r.tls_version != "TLSv1.3":
         r.findings.append({
             "id": "TLS-VERSION", "severity": "medium",
-            "title": f"Conexão negociada em {r.tls_version}",
-            "fix": "Habilite TLS 1.3; a troca de chaves pós-quântica só existe em TLS 1.3.",
+            "title": f"Connection negotiated with {r.tls_version}",
+            "fix": "Enable TLS 1.3; post-quantum key exchange is only available in TLS 1.3.",
         })
     alg = r.cert_algorithm or ""
     if alg.startswith("RSA") and (r.cert_key_bits or 0) < 2048:
         r.findings.append({
             "id": "CERT-RSA-WEAK", "severity": "high",
-            "title": f"Certificado RSA com chave curta ({r.cert_key_bits} bits)",
-            "fix": "Reemita o certificado com ECDSA P-256 ou RSA 3072+.",
+            "title": f"RSA certificate with a short key ({r.cert_key_bits} bits)",
+            "fix": "Reissue the certificate with ECDSA P-256 or RSA 3072+.",
         })
     r.findings.append({
         "id": "CERT-CLASSICAL", "severity": "low",
-        "title": f"Certificado usa assinatura clássica ({alg})",
-        "fix": "Esperado hoje: certificados ML-DSA ainda não são aceitos pelos navegadores. "
-               "Planeje a troca quando as autoridades certificadoras oferecerem.",
+        "title": f"Certificate uses a classical signature ({alg})",
+        "fix": "Expected today: ML-DSA certificates are not yet accepted by browsers. "
+               "Plan the switch once certificate authorities offer them.",
     })

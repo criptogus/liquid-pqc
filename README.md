@@ -1,44 +1,42 @@
 # Liquid PQC
 
-**Seu site e seu código estão prontos para o computador quântico?** Descubra em 1 minuto, de graça.
+**Are your website and your code ready for quantum computers?** Find out in 1 minute, for free.
 
-*[English below](#english)*
-
-Liquid PQC é um scanner open source de prontidão pós-quântica. Ele testa se o seu site já usa troca de chaves pós-quântica e varre o seu código atrás de criptografia que um computador quântico vai quebrar (RSA, ECDSA, ECDH, Diffie-Hellman). No fim, você recebe uma nota de A a F e o que trocar.
+Liquid PQC is an open source post-quantum readiness scanner. It checks whether your website already uses post-quantum key exchange and scans your code for cryptography that a quantum computer will break (RSA, ECDSA, ECDH, Diffie-Hellman). At the end, you get an A–F grade and a list of what to replace.
 
 ```bash
 pip install git+https://github.com/criptogus/liquid-pqc
-liquid-pqc --site suaempresa.com.br --path .
+liquid-pqc --site yourcompany.com --path .
 ```
 
-## Por que isso importa agora
+## Why this matters now
 
-- **Colete agora, decifre depois.** Dados capturados hoje (contratos, saúde, financeiro) podem ser abertos quando o computador quântico chegar.
-- **Os padrões já existem.** O NIST publicou ML-KEM (FIPS 203), ML-DSA (FIPS 204) e SLH-DSA (FIPS 205) em 2024.
-- **Grandes clientes vão cobrar.** Prontidão pós-quântica está entrando nas auditorias de fornecedores.
+- **Harvest now, decrypt later.** Data captured today (contracts, health, financial records) can be decrypted once quantum computers arrive.
+- **The standards already exist.** NIST published ML-KEM (FIPS 203), ML-DSA (FIPS 204) and SLH-DSA (FIPS 205) in 2024.
+- **Large customers will ask for it.** Post-quantum readiness is making its way into vendor security audits.
 
-## O que ele verifica
+## What it checks
 
-| Verificação | Como |
+| Check | How |
 | --- | --- |
-| Troca de chaves pós-quântica no site | Faz um handshake TLS 1.3 real oferecendo só `X25519MLKEM768` / `SecP256r1MLKEM768` e vê se o servidor aceita |
-| Versão de TLS e certificado | Algoritmo e tamanho da chave do certificado |
-| Código | RSA, ECDH/DH, ECDSA, JWT RS256/ES256, MD5/SHA-1, AES-128 e chaves privadas no repositório (Python, JS/TS, Java, Go, Ruby, PHP, C#, configs) |
-| Inventário criptográfico | `--cbom arquivo.json` gera um CBOM no padrão CycloneDX 1.6 |
+| Post-quantum key exchange on the website | Performs a real TLS 1.3 handshake offering only `X25519MLKEM768` / `SecP256r1MLKEM768` and checks whether the server accepts it |
+| TLS version and certificate | Certificate algorithm and key size |
+| Code | RSA, ECDH/DH, ECDSA, JWT RS256/ES256, MD5/SHA-1, AES-128 and private keys committed to the repository (Python, JS/TS, Java, Go, Ruby, PHP, C#, configs) |
+| Cryptographic inventory | `--cbom file.json` generates a CBOM in the CycloneDX 1.6 format |
 
-Nada sai da sua máquina: o scan de código é 100% local.
+Nothing leaves your machine: the code scan is 100% local.
 
-## Uso
+## Usage
 
 ```bash
-liquid-pqc --site suaempresa.com.br          # só o site
-liquid-pqc --path ./meu-projeto              # só o código
-liquid-pqc --path . --json                   # saída para automação
-liquid-pqc --path . --cbom cbom.json         # inventário criptográfico
-liquid-pqc --path . --fail-under 60          # quebra o CI se a nota for baixa
+liquid-pqc --site yourcompany.com            # website only
+liquid-pqc --path ./my-project               # code only
+liquid-pqc --path . --json                   # machine-readable output
+liquid-pqc --path . --cbom cbom.json         # cryptographic inventory
+liquid-pqc --path . --fail-under 60          # fail CI if the score is too low
 ```
 
-### No GitHub Actions
+### In GitHub Actions
 
 ```yaml
 - uses: actions/setup-python@v5
@@ -47,35 +45,22 @@ liquid-pqc --path . --fail-under 60          # quebra o CI se a nota for baixa
 - run: liquid-pqc --path . --fail-under 60
 ```
 
-## Como migrar (resumo)
+## How to migrate (summary)
 
-1. **Tráfego (TLS):** ative `X25519MLKEM768`. Cloudflare e outras CDNs já fazem; em servidor próprio use OpenSSL 3.5+.
-2. **Troca de chaves no app:** modo híbrido X25519 + ML-KEM-768 com [liboqs](https://github.com/open-quantum-safe/liboqs) ou Bouncy Castle.
-3. **Assinaturas:** planeje ML-DSA, começando pelas de longa duração (contratos, firmware, documentos).
-4. **Simétrico e hash:** AES-256 e SHA-256+ já são considerados seguros.
+1. **Traffic (TLS):** enable `X25519MLKEM768`. Cloudflare and other CDNs already do; on your own servers use OpenSSL 3.5+.
+2. **Key exchange in your app:** hybrid mode X25519 + ML-KEM-768 with [liboqs](https://github.com/open-quantum-safe/liboqs) or Bouncy Castle.
+3. **Signatures:** plan for ML-DSA, starting with long-lived ones (contracts, firmware, documents).
+4. **Symmetric crypto and hashing:** AES-256 and SHA-256+ are already considered safe.
 
-Não criamos algoritmos próprios: recomendamos só padrões do NIST e bibliotecas auditadas.
+We don't invent our own algorithms: we only recommend NIST standards and audited libraries.
 
-## Selo e monitoramento
+## Badge and monitoring
 
-O scanner é e continuará gratuito. Para um **selo público "Quantum Ready"**, report completo com plano de migração priorizado e monitoramento mensal, use a [Liquid Cybersecurity](https://liquidplatform.org/quantum?utm_source=github&utm_medium=readme).
+The scanner is and will remain free. For a **public "Quantum Ready" badge**, a full report with a prioritized migration plan, and monthly monitoring, use [Liquid Cybersecurity](https://liquidplatform.org/quantum?utm_source=github&utm_medium=readme).
 
-## Limitações
+## Limitations
 
-- O scan de código usa padrões de texto: pode haver falsos positivos e não cobre todas as bibliotecas.
-- Certificados ML-DSA ainda não são aceitos pelos navegadores; por isso certificado clássico é aviso leve, não falha.
+- The code scan uses text patterns: there may be false positives, and it does not cover every library.
+- ML-DSA certificates are not yet accepted by browsers, so a classical certificate is a low-severity warning, not a failure.
 
-Contribuições são bem-vindas. Licença Apache 2.0.
-
----
-
-## English
-
-Liquid PQC is an open source post-quantum readiness scanner. It checks whether your website negotiates hybrid post-quantum key exchange (ML-KEM) and scans your source code for quantum-vulnerable cryptography (RSA, ECDSA, ECDH, DH), then gives an A–F grade, migration guidance and an optional CycloneDX CBOM.
-
-```bash
-pip install git+https://github.com/criptogus/liquid-pqc
-liquid-pqc --site example.com --path .
-```
-
-Built by [Liquid Cybersecurity](https://liquidplatform.org/quantum?utm_source=github&utm_medium=readme).
+Contributions are welcome. Licensed under Apache 2.0.
