@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from . import __version__
 from .code_scan import RULES, EXTENSIONS, SKIP_DIRS, MAX_FILE_BYTES
+from .python_scan import PYTHON_ANALYSIS_VERSION, CALL_RULES
 
 BASELINE_VERSION = 1
 FINGERPRINT_VERSION = 'liquid-pqc/v1'
@@ -21,7 +22,8 @@ LEVELS = {'high': 'error', 'medium': 'warning', 'low': 'note', 'info': 'note'}
 def scan_profile() -> str:
     profile = {'rules': [(r.id, r.severity, r.pattern.pattern, r.pattern.flags) for r in RULES],
                'extensions': sorted(EXTENSIONS), 'skip_dirs': sorted(SKIP_DIRS),
-               'max_file_bytes': MAX_FILE_BYTES, 'fingerprint_version': FINGERPRINT_VERSION}
+               'max_file_bytes': MAX_FILE_BYTES, 'fingerprint_version': FINGERPRINT_VERSION,
+               'python_analysis': PYTHON_ANALYSIS_VERSION, 'python_calls': CALL_RULES}
     return hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
 
 

@@ -31,13 +31,13 @@ def test_tls_error_cannot_pass_ci(capsys):
 
 def test_dotenv_and_multiline_rsa(tmp_path):
     (tmp_path / '.env').write_text('ALG="RS256"\n')
-    (tmp_path / 'keys.py').write_text('key = rsa.generate_private_key(\n    public_exponent=65537,\n    key_size=2048\n)\n')
+    (tmp_path / 'keys.py').write_text('from cryptography.hazmat.primitives.asymmetric import rsa\nkey = rsa.generate_private_key(\n    public_exponent=65537,\n    key_size=2048\n)\n')
     found = scan_path(str(tmp_path))
-    assert {(f.rule_id, f.file, f.line) for f in found} >= {('RSA-SIGN', '.env', 1), ('RSA-KEYGEN', 'keys.py', 1)}
+    assert {(f.rule_id, f.file, f.line) for f in found} >= {('RSA-SIGN', '.env', 1), ('RSA-KEYGEN', 'keys.py', 2)}
 
 
 def test_cbom_schema_and_occurrences(tmp_path):
-    (tmp_path / 'tokens.py').write_text('alg="RS256"\nalg="RS256"\n')
+    (tmp_path / 'tokens.py').write_text('import jwt\njwt.encode(payload, key, algorithm="RS256")\njwt.encode(payload, key, algorithm="RS256")\n')
     findings = scan_path(str(tmp_path))
     bom = build_cbom(None, findings)
     schema = json.loads((Path(__file__).parent / 'schemas/bom-1.6.schema.json').read_text())
