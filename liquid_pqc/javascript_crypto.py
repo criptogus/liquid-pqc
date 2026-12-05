@@ -8,15 +8,15 @@ RSA_ENCRYPTION = {'RSA-OAEP', 'RSA-OAEP-256', 'RSA-OAEP-384', 'RSA-OAEP-512', 'R
 ECDH_ALGORITHMS = {'ECDH-ES', 'ECDH-ES+A128KW', 'ECDH-ES+A192KW', 'ECDH-ES+A256KW'}
 AES128_CONTENT = {'A128GCM', 'A128CBC-HS256'}
 AES128_MANAGEMENT = {'A128KW', 'A128GCMKW', 'PBES2-HS256+A128KW'}
-JOSE_BUILDERS = {'SignJWT', 'CompactSign', 'FlattenedSign', 'EncryptJWT', 'CompactEncrypt', 'FlattenedEncrypt'}
+JOSE_BUILDERS = {'SignJWT', 'CompactSign', 'FlattenedSign', 'EncryptJWT', 'CompactEncrypt', 'FlattenedEncrypt', 'GeneralSign', 'GeneralEncrypt'}
 JWT_SETTERS = {'setIssuer', 'setSubject', 'setAudience', 'setJti', 'setNotBefore',
                'setExpirationTime', 'setIssuedAt'}
 JOSE_SUBPATHS = {
     'jwt/sign', 'jwt/encrypt', 'jwt/verify', 'jwt/decrypt',
     'jws/compact/sign', 'jws/flattened/sign', 'jws/compact/verify',
-    'jws/flattened/verify', 'jws/general/verify',
+    'jws/flattened/verify', 'jws/general/verify', 'jws/general/sign',
     'jwe/compact/encrypt', 'jwe/flattened/encrypt', 'jwe/compact/decrypt',
-    'jwe/flattened/decrypt', 'jwe/general/decrypt',
+    'jwe/flattened/decrypt', 'jwe/general/decrypt', 'jwe/general/encrypt',
     'key/generate/keypair', 'key/generate/secret', 'key/import',
 }
 
