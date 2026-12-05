@@ -200,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Coverage: {scan.files_scanned}/{scan.files_eligible} eligible files; "
                   f"{scan.files_skipped} skipped; {scan.directories_skipped} excluded directories.")
             print(f"Analysis: {scan.python_files_scanned} Python AST files; "
+                  f"{scan.javascript_files_scanned} JavaScript AST files; "
+                  f"{scan.typescript_files_scanned} TypeScript AST files; "
                   f"{scan.text_files_scanned} text-pattern files.")
             for error in scan.errors:
                 print(f"  {error}")

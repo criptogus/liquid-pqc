@@ -13,10 +13,12 @@ from dataclasses import dataclass, field
 from bisect import bisect_right
 
 from .python_scan import analyze_python
+from .javascript_scan import analyze_javascript, JAVASCRIPT_EXTENSIONS
 
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "dist", "build", "__pycache__", ".next", "vendor", "target"}
 EXTENSIONS = {".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".java", ".kt", ".go", ".rb", ".php", ".cs",
               ".conf", ".yaml", ".yml", ".toml", ".json", ".env", ".sh", ".tf"}
+EXTENSIONS |= JAVASCRIPT_EXTENSIONS
 MAX_FILE_BYTES = 1_000_000
 
 
@@ -89,6 +91,8 @@ class CodeScanResult:
     files_eligible: int = 0
     files_scanned: int = 0
     python_files_scanned: int = 0
+    javascript_files_scanned: int = 0
+    typescript_files_scanned: int = 0
     text_files_scanned: int = 0
     files_skipped: int = 0
     directories_skipped: int = 0
@@ -143,17 +147,24 @@ def scan_code(root: str, *, exclude_files=()) -> CodeScanResult:
                 continue
             rel = Path(os.path.relpath(path, root)).as_posix()
             lines = content.splitlines()
-            if name.lower().endswith(".py"):
+            extension = Path(name).suffix.lower()
+            if extension == ".py" or extension in JAVASCRIPT_EXTENSIONS:
+                language = "Python" if extension == ".py" else "JavaScript/TypeScript"
                 try:
-                    observations = analyze_python(content)
+                    observations = analyze_python(content) if extension == ".py" else analyze_javascript(content, extension)
                 except (SyntaxError, ValueError, RecursionError) as exc:
                     result.files_skipped += 1
                     line = getattr(exc, "lineno", None)
-                    result.errors.append(f"{rel}:{line or '?'}: Python AST analysis failed ({type(exc).__name__}); "
-                                         "fix the syntax or use a Python runtime supporting this file")
+                    result.errors.append(f"{rel}:{line or '?'}: {language} AST analysis failed ({type(exc).__name__}); "
+                                         "fix the syntax or use a parser/runtime supporting this file")
                     continue
                 result.files_scanned += 1
-                result.python_files_scanned += 1
+                if extension == ".py":
+                    result.python_files_scanned += 1
+                elif extension in {".ts", ".tsx", ".mts", ".cts"}:
+                    result.typescript_files_scanned += 1
+                else:
+                    result.javascript_files_scanned += 1
                 rules = {rule.id: rule for rule in RULES}
                 for observation in observations:
                     rule = rules[observation.rule_id]
