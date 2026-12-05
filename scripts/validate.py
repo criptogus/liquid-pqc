@@ -115,6 +115,20 @@ result = scan_code('js-source')
 assert result.status == 'complete' and result.findings == []
 """
                     run('installed_wheel_webcrypto_and_jose', [python, '-c', code], work)
+                    code = """
+from pathlib import Path
+from liquid_pqc.code_scan import scan_code
+source = Path('js-source/app.tsx')
+source.write_text("import {FlattenedEncrypt} from 'jose'; const b=new FlattenedEncrypt(data); const alias=b; b.setProtectedHeader({enc:'A128GCM'}); alias.setUnprotectedHeader({alg:'RSA-OAEP-256'}); b.encrypt(key)")
+result = scan_code('js-source')
+assert result.status == 'complete'
+assert {f.rule_id for f in result.findings} == {'RSA-ENCRYPT', 'AES-128'}
+source.write_text("import {FlattenedSign} from 'jose'; const b=new FlattenedSign(data); if(flag) b.setUnprotectedHeader({alg:'RS256'}); b.sign(key)")
+assert scan_code('js-source').findings == []
+source.write_text("import {FlattenedSign} from 'jose'; const b=new FlattenedSign(data); b.setProtectedHeader({alg:'RS256'}); b.setUnprotectedHeader({alg:'RS256'}); b.sign(key)")
+assert scan_code('js-source').findings == []
+"""
+                    run('installed_wheel_staged_jose_builders', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)
