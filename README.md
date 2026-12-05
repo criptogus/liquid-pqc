@@ -346,7 +346,7 @@ imports are not assumed because `jose` has no default export.
 
 Supported fluent builders are `SignJWT`, `CompactSign`, `FlattenedSign`,
 `EncryptJWT`, `CompactEncrypt` and `FlattenedEncrypt`. Detection requires a literal
-`setProtectedHeader` configuration followed by the appropriate `sign` or `encrypt`
+header configuration followed by the appropriate `sign` or `encrypt`
 terminal call. Common JWT claim setters may appear in between. A configured builder
 may be assigned to a `const` and used later. Header-only setup, payload strings,
 comments and decoding helpers do not generate findings.
@@ -368,13 +368,48 @@ algorithm a token used. Key material, argument validity and runtime/library-vers
 support are not fully validated. EdDSA and other algorithms without an existing rule
 are outside this extension's detection policy.
 
-Spreads, computed object keys, unknown methods, repeated header setters and separate
-setter statements on stored builders are conservatively unresolved. Unprotected
-headers, general/multi-recipient builders, dynamic headers, key-object propagation
-and mutations through arbitrary calls are not modeled. Direct alias writes and
-separate builder method mutations suppress inference, even if they occur later in
-the scope. These choices favor fewer false positives and can miss real risks.
+Staged builders can be created in a `const`, configured in separate statements,
+and used through direct `const` aliases. Aliases refer to the same tracked object;
+plain lexical blocks preserve updates. Configuration is evaluated in source order,
+and earlier calls are not retroactively assigned a later header.
 
-The v2 JS/TS policy changes the baseline profile. Review and regenerate older
+`FlattenedSign` supports `setProtectedHeader` and `setUnprotectedHeader`.
+`FlattenedEncrypt` also supports `setSharedUnprotectedHeader`, with
+`setUnprotectedHeader` representing the per-recipient header. Compact and JWT
+builders accept protected headers only. This follows the
+[jose flattened signing API](https://github.com/panva/jose/blob/main/src/jws/flattened/sign.ts)
+and [flattened encryption API](https://github.com/panva/jose/blob/main/src/jwe/flattened/encrypt.ts).
+
+```typescript
+import { FlattenedSign } from 'jose';
+const signer = new FlattenedSign(payload);
+const alias = signer;
+signer.setProtectedHeader({ typ: 'JWT' });
+alias.setUnprotectedHeader({ alg: 'RS256' });
+await signer.sign(privateKey); // RSA-SIGN at the terminal call.
+```
+
+Header buckets must have disjoint property names, including non-algorithm fields;
+even equal duplicate values invalidate inference. Repeated setters, spreads,
+computed keys, unknown headers and unsupported methods leave the builder unresolved.
+Encryption requires explicit `alg` and `enc` strings. These checks prevent some
+invalid configurations from producing findings, but do not validate every JOSE
+header constraint or key value. No new rule classifies an unprotected header alone
+as a vulnerability: the existing rules describe the resolved cryptographic use.
+
+Branches, loops, short-circuit expressions, try/catch and nested functions do not
+propagate captured builder state. References to an existing builder in these
+contexts conservatively invalidate it; fully local builders can still be analyzed.
+Escapes through call arguments, object/array containers and assignments also suppress
+inference. Header objects passed to unresolved functions become unknown. Mutable
+`let`/`var` builders, computed method access, interprocedural execution, arbitrary
+indirect mutations and general/multi-recipient builders remain outside the model.
+Conservative invalidation can miss real risks, including calls before a later write.
+
+Fingerprints include the resolved algorithm and its protected/unprotected header
+bucket, while SARIF points to the terminal call. Moving an algorithm between header
+buckets is therefore a baseline change even when the terminal statement is unchanged.
+
+The v3 JS/TS policy changes the baseline profile. Review and regenerate older
 baselines explicitly; existing findings remain visible in baseline comparisons and
 SARIF. No additional runtime dependencies are needed for this extension.

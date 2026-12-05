@@ -12,16 +12,20 @@ import tree_sitter_typescript
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from .python_scan import Observation, PEM
+from .jose_builder import JoseBuilder, HEADER_METHODS
 from .javascript_crypto import (JOSE_BUILDERS, JOSE_SUBPATHS, JWT_SETTERS,
                                 jose_algorithm, jose_calls, webcrypto_calls)
 
-JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v2'
+JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v3'
 JAVASCRIPT_EXTENSIONS = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'}
 PARSER_PROFILE = {'tree-sitter': '0.23.2', 'javascript': '0.23.1', 'typescript': '0.23.2'}
 MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken', 'jose': 'jose'}
 MODULES.update({'jose/' + path: 'jose' for path in JOSE_SUBPATHS})
 FUNCTIONS = {'function_declaration', 'function_expression', 'generator_function',
              'generator_function_declaration', 'arrow_function', 'method_definition'}
+AMBIGUOUS_FLOW = {'if_statement', 'switch_statement', 'for_statement', 'for_in_statement',
+                  'while_statement', 'do_statement', 'try_statement', 'ternary_expression'}
+
 SCOPES = FUNCTIONS | {'statement_block', 'catch_clause', 'for_statement', 'for_in_statement', 'class_body', 'class', 'class_declaration'}
 
 
@@ -98,6 +102,8 @@ class Analyzer:
         self.invalid = set()
         self.builders = {}
         self.builder_invalid = set()
+        self.builder_values = {}
+        self.escaped_literals = {}
 
     def resolve(self, node):
         if not node:
@@ -122,7 +128,8 @@ class Analyzer:
         if not node:
             return None
         if node.type == 'identifier':
-            return self.constants.get(text(node))
+            value = self.constants.get(text(node))
+            return None if id(value) in self.escaped_literals else value
         if node.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
             return self.literal(children(node)[0])
         if node.type == 'number':
@@ -194,7 +201,7 @@ class Analyzer:
                 function = field(child, 'function')
                 if function and function.type == 'member_expression':
                     receiver = field(function, 'object')
-                    if receiver.type == 'identifier' and text(field(function, 'property')) not in {'sign', 'encrypt'}:
+                    if receiver.type == 'identifier' and text(field(function, 'property')) not in {'sign', 'encrypt'} | HEADER_METHODS | JWT_SETTERS:
                         self.builder_invalid.add(text(receiver))
             loop_write = child.type == 'for_in_statement' and not any(c.type in {'let', 'const'} for c in child.children)
             if loop_write or child.type in {'assignment_expression', 'augmented_assignment_expression', 'update_expression'}:
@@ -222,31 +229,22 @@ class Analyzer:
             self.builders.pop(name, None)
 
     def builder(self, node):
-        """Resolve a bounded fluent expression, not arbitrary method chains."""
+        """Read already evaluated state; never replay fluent setters."""
         if not node:
             return None
         if node.type == 'identifier':
             return self.builders.get(text(node)) if text(node) not in self.builder_invalid else None
         if node.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
             return self.builder(children(node)[0])
-        if node.type == 'new_expression':
-            api = self.resolve(field(node, 'constructor'))
-            if api and api.startswith('jose.') and api[5:] in JOSE_BUILDERS:
-                return (api[5:], None)
-        if node.type == 'call_expression':
-            function = field(node, 'function')
-            if function and function.type == 'member_expression':
-                state = self.builder(field(function, 'object'))
+        return self.builder_values.get(node.id)
+
+    def invalidate_builders(self, node):
+        """Escapes and ambiguous execution invalidate every alias of an object."""
+        for child in walk(node):
+            if child.type in {'identifier', 'shorthand_property_identifier'}:
+                state = self.builders.get(text(child))
                 if state:
-                    kind, header = state
-                    method = text(field(function, 'property'))
-                    args = children(field(node, 'arguments'))
-                    if method == 'setProtectedHeader' and header is None and len(args) == 1:
-                        value = self.literal(args[0])
-                        return (kind, value) if isinstance(value, dict) else None
-                    if kind in {'SignJWT', 'EncryptJWT'} and method in JWT_SETTERS:
-                        return state
-        return None
+                    state.valid = False
 
     def import_names(self, node):
         source = MODULES.get(string_value(field(node, 'source')))
@@ -276,6 +274,8 @@ class Analyzer:
         api = self.resolve(field(node, 'function'))
         args = children(field(node, 'arguments'))
         values = [self.literal(arg) for arg in args]
+        for argument in args:
+            self.invalidate_builders(argument)
         if api and api.startswith('webcrypto.subtle.'):
             for rule, detail in webcrypto_calls(api.removeprefix('webcrypto.subtle.'), values):
                 self.emit(rule, node, api, detail)
@@ -285,16 +285,33 @@ class Analyzer:
         if function and function.type == 'member_expression':
             state = self.builder(field(function, 'object'))
             method = text(field(function, 'property'))
-            if state and args:
-                kind, header = state
-                signing = kind in {'SignJWT', 'CompactSign', 'FlattenedSign'}
-                if header is not None and method == ('sign' if signing else 'encrypt'):
-                    fields = [('alg', 'signature')] if signing else [('alg', 'management'), ('enc', 'content')]
-                    for key, context in fields:
-                        rule = jose_algorithm(header.get(key), context)
-                        if rule:
-                            self.emit(rule, node, 'jose.' + kind + '.' + method,
-                                      (key, header.get(key)), field(function, 'property'))
+            if state:
+                signing = state.kind in {'SignJWT', 'CompactSign', 'FlattenedSign'}
+                terminal = 'sign' if signing else 'encrypt'
+                if method == terminal:
+                    if state.header_sources.keys() & self.escaped_literals.keys():
+                        state.valid = False
+                    header = state.combined_header()
+                    if header is not None and args:
+                        fields = [('alg', 'signature')] if signing else [('alg', 'management'), ('enc', 'content')]
+                        for key, context in fields:
+                            rule = jose_algorithm(header.get(key), context)
+                            if rule:
+                                self.emit(rule, node, 'jose.' + state.kind + '.' + method,
+                                          (key, header.get(key), next(bucket for bucket, values in state.headers.items() if key in values)),
+                                          field(function, 'property'))
+                else:
+                    state.configure(method, values)
+                    self.builder_values[node.id] = state
+        if api is None and not (function and function.type == 'member_expression' and self.builder(field(function, 'object'))):
+            for value in values:
+                if isinstance(value, (dict, list)):
+                    self.escaped_literals[id(value)] = value
+                    for builder in self.builders.values():
+                        if id(value) in builder.header_sources:
+                            builder.valid = False
+            if function and function.type == 'subscript_expression':
+                self.invalidate_builders(field(function, 'object'))
         first = values[0] if values else None
         algorithm = first.lower() if isinstance(first, str) else ''
         rule = None
@@ -324,10 +341,22 @@ class Analyzer:
                             self.emit('ECDSA-SIGN', node, api, alg)
 
     def visit(self, node):
+        ambiguous = node.type in AMBIGUOUS_FLOW or (node.type == 'binary_expression' and
+                    any(c.type in {'&&', '||', '??'} for c in node.children))
+        if ambiguous:
+            self.invalidate_builders(node)
+        if node.type in {'assignment_expression', 'augmented_assignment_expression'}:
+            right = field(node, 'right')
+            if right:
+                self.invalidate_builders(right)
+        if node.type in FUNCTIONS | {'class', 'class_declaration'}:
+            self.invalidate_builders(node)
         if node.type in SCOPES or node.type == 'program':
             old = self.bindings, self.constants, self.invalid, self.builders, self.builder_invalid
             self.bindings, self.constants, self.invalid = self.bindings.copy(), self.constants.copy(), self.invalid.copy()
             self.builders, self.builder_invalid = self.builders.copy(), self.builder_invalid.copy()
+            if node.type in FUNCTIONS | {'class', 'class_declaration'}:
+                self.builders = {}  # Captured builder execution order is not inferred.
             self.prepare(node, node.type in FUNCTIONS or node.type == 'program')
             if node.type in FUNCTIONS | {'catch_clause', 'for_in_statement', 'class', 'class_declaration'}:
                 parameters = field(node, 'parameters') or field(node, 'parameter')
@@ -356,6 +385,8 @@ class Analyzer:
         if node.type == 'variable_declarator':
             value = field(node, 'value')
             if value:
+                if value.type in {'object', 'array'}:
+                    self.invalidate_builders(value)
                 self.visit(value)
             name = field(node, 'name')
             # Mutable declarations are deliberately unresolved.
@@ -374,10 +405,14 @@ class Analyzer:
                             key = text(field(pair, 'key'))
                             self.bind(text(field(pair, 'value')), api + '.' + key if api else None)
             return
-        if node.type == 'call_expression':
-            self.call(node)
         for child in children(node):
             self.visit(child)
+        if node.type == 'new_expression':
+            api = self.resolve(field(node, 'constructor'))
+            if api and api.startswith('jose.') and api[5:] in JOSE_BUILDERS:
+                self.builder_values[node.id] = JoseBuilder(api[5:])
+        if node.type == 'call_expression':
+            self.call(node)
 
 
 def analyze_javascript(source, extension='.js'):
