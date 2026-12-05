@@ -280,7 +280,8 @@ and JSX expressions are analyzed.
 
 Supported imports include ES default, namespace and named imports (with aliases)
 and unshadowed CommonJS `require` assigned to `const`, including object destructuring.
-The initial API scope is Node `crypto`/`node:crypto` and `jsonwebtoken`:
+The API scope includes Node `crypto`/`node:crypto`, `jsonwebtoken`, WebCrypto and
+`jose`. The original Node/JSON Web Token rules cover:
 
 - RSA key-pair generation and public encryption/private decryption.
 - ECDH and finite-field Diffie-Hellman constructors.
@@ -297,8 +298,8 @@ Literal algorithms, simple `const` aliases and TypeScript casts are resolved wit
 lexical scopes. Parameters and local declarations shadow imports. Assignments and
 property mutations conservatively invalidate the affected binding throughout the
 scope, including calls before the write. Mutable `let`/`var` aliases, dynamic imports,
-re-exports, wrappers, object mutation through aliases, module resolution, WebCrypto,
-`jose` fluent APIs and arbitrary data/control flow are not modeled. Calls inside
+re-exports, wrappers, indirect object mutation, module resolution and arbitrary
+data/control flow are not modeled. Direct alias writes are conservatively invalidated. Calls inside
 functions are examined without proving reachability. Imported API names are trusted
 as declared. A `createSign` digest name alone does not establish the key type and
 therefore does not produce an RSA finding. This bounded analysis can miss risks;
@@ -315,3 +316,65 @@ hash. Baselines from earlier releases are incompatible: review the new inventory
 and regenerate explicitly. Structural fingerprints ignore comments, whitespace and
 line moves; relevant call/algorithm changes create new identities. SARIF retains
 repository-relative paths and actual call locations.
+
+
+### WebCrypto and jose
+
+WebCrypto detection recognizes unshadowed `crypto`, `globalThis.crypto`,
+`window.crypto` and `self.crypto`, plus `webcrypto`/`subtle` imports from Node crypto.
+Simple `const` aliases and destructuring are supported. Browser globals are assumed
+to refer to their standard APIs unless shadowed or explicitly reassigned; this does
+not prove that the runtime exposes those globals.
+
+Algorithm arguments are interpreted by operation, following the
+[WebCrypto API](https://nodejs.org/api/webcrypto.html):
+
+- SHA-1 digests and consumed SHA-1 hash parameters in RSA/HMAC key setup,
+  ECDSA signatures and PBKDF2/HKDF derivation.
+- RSA key generation, RSA encryption/decryption/wrapping, and RSA/ECDSA signing
+  and verification. Explicit asymmetric key-import algorithms also count.
+- ECDH/X25519/X448 key generation/import and derivation.
+- AES-128 only when generation or derivation specifies a 128-bit key length.
+  AES-CTR encryption's counter length and AES import parameters do not establish
+  a key size. Algorithm names in unrelated argument positions are ignored.
+
+For [`jose`](https://github.com/panva/jose), named/namespace imports and recognized
+package subpaths resolve supported key generation/import calls, explicit signature
+verification allowlists and encryption/decryption allowlists. CommonJS bindings
+are recognized when the target runtime permits loading `jose` that way. Default
+imports are not assumed because `jose` has no default export.
+
+Supported fluent builders are `SignJWT`, `CompactSign`, `FlattenedSign`,
+`EncryptJWT`, `CompactEncrypt` and `FlattenedEncrypt`. Detection requires a literal
+`setProtectedHeader` configuration followed by the appropriate `sign` or `encrypt`
+terminal call. Common JWT claim setters may appear in between. A configured builder
+may be assigned to a `const` and used later. Header-only setup, payload strings,
+comments and decoding helpers do not generate findings.
+
+```typescript
+import { SignJWT } from 'jose';
+const alg = 'RS256';
+await new SignJWT({ subject: 'example' })
+  .setProtectedHeader({ alg })
+  .setIssuedAt()
+  .sign(privateKey); // RSA-SIGN is located on this terminal call.
+
+await crypto.subtle.digest('SHA-1', data); // WEAK-HASH
+```
+
+RSA/PSS, ECDSA, RSA key transport, ECDH-ES and explicit AES-128 JOSE algorithms map
+to the existing rules. Allowlists establish configured support, not proof of which
+algorithm a token used. Key material, argument validity and runtime/library-version
+support are not fully validated. EdDSA and other algorithms without an existing rule
+are outside this extension's detection policy.
+
+Spreads, computed object keys, unknown methods, repeated header setters and separate
+setter statements on stored builders are conservatively unresolved. Unprotected
+headers, general/multi-recipient builders, dynamic headers, key-object propagation
+and mutations through arbitrary calls are not modeled. Direct alias writes and
+separate builder method mutations suppress inference, even if they occur later in
+the scope. These choices favor fewer false positives and can miss real risks.
+
+The v2 JS/TS policy changes the baseline profile. Review and regenerate older
+baselines explicitly; existing findings remain visible in baseline comparisons and
+SARIF. No additional runtime dependencies are needed for this extension.

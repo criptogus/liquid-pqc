@@ -102,6 +102,19 @@ source.write_text('const = ;')
 assert scan_code(str(root)).status == 'inconclusive'
 """
                     run('installed_wheel_javascript_typescript_ast', [python, '-c', code], work)
+                    code = """
+from pathlib import Path
+from liquid_pqc.code_scan import scan_code
+source = Path('js-source/app.tsx')
+source.write_text("import {SignJWT as Sign} from 'jose'; const alg='RS256'; new Sign({}).setProtectedHeader({alg}).sign(key); crypto.subtle.digest('SHA-1',data)")
+result = scan_code('js-source')
+assert result.status == 'complete'
+assert {f.rule_id for f in result.findings} == {'RSA-SIGN', 'WEAK-HASH'}
+source.write_text("import {SignJWT} from 'jose'; new SignJWT({}).setProtectedHeader({alg:'RS256'}); function f(crypto) {crypto.subtle.digest('SHA-1',data)}; crypto.subtle.encrypt({name:'AES-CTR',length:128,counter},key,data)")
+result = scan_code('js-source')
+assert result.status == 'complete' and result.findings == []
+"""
+                    run('installed_wheel_webcrypto_and_jose', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)
