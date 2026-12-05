@@ -63,7 +63,7 @@ The scanner is and will remain free. For a **public "Quantum Ready" badge**, a f
 
 ## Limitations
 
-- The code scan uses text patterns: there may be false positives, and it does not cover every library.
+- Python files use import-aware AST analysis; other supported files use text patterns. Both have coverage limits and may produce false positives or miss unsupported APIs.
 - ML-DSA certificates are not yet accepted by browsers, so a classical certificate is a low-severity warning, not a failure.
 
 Contributions are welcome. Licensed under Apache 2.0.
@@ -135,9 +135,12 @@ comparison was not performed) and a fingerprint on each code finding.
 Use the same `--path` scope in each checkout. Paths are relative to that scan root,
 so baselines are portable across machines; unrelated projects with identical paths
 and code are not distinguished. Fingerprints include the rule, severity, relative
-path and full matched source line/text, hashed without storing source snippets.
-Leading/trailing whitespace and line-number changes do not create new findings.
-Changed source text or renamed files conservatively count as new. Repeated identical
+path and analysis evidence, hashed without storing source snippets. Python uses structural AST
+evidence and resolved algorithm arguments; other files use the full matched source line/text.
+Line-number changes do not create new findings. Python formatting/comment-only edits
+preserve fingerprints; changed calls, resolved algorithms or renamed files count as
+new. For text-pattern files, leading/trailing whitespace is ignored but other source
+text changes conservatively count as new. Repeated identical
 findings are counted separately; inserting a duplicate marks one occurrence new,
 although indistinguishable copies cannot be individually tracked. The underlying
 scanner still reports at most one occurrence of each rule per source line.
@@ -209,3 +212,57 @@ The upload step still runs for new risks (exit 1); the final step fails the job.
 No baseline is automatically generated or approved in CI. GitHub code scanning must
 be available for the repository and the upload token must have the required access.
 See [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support).
+
+## Python AST precision
+
+Python files are parsed with the running Python interpreter's `ast` module. The
+scanner never executes project code or imports project dependencies. It reports
+calls resolved to a supported imported API, rather than matching API names anywhere
+in the file. Coverage reports distinguish `python_files_scanned` from
+`text_files_scanned`.
+
+Supported cases include:
+
+- `cryptography` RSA key generation, OAEP/PKCS1v15 padding, ECDH/ECDSA, X25519/X448,
+  DH parameter generation, MD5/SHA-1 and explicit AES128 construction.
+- PyCryptodome's `Crypto`/`Cryptodome` RSA generation, RSA padding/signature helpers
+  and MD5/SHA-1 construction.
+- `hashlib.md5`, `hashlib.sha1` and `hashlib.new` with a known weak algorithm.
+- PyJWT and python-jose encode/decode calls with literal or locally resolved algorithm
+  arguments, including import aliases, positional arguments and PyJWT header overrides.
+
+Comments, docstrings, unused imports and standalone example strings are not treated
+as cryptographic operations. Merely assigning `algorithm = "RS256"` is not a finding;
+passing that value to a resolved JWT call is. Parameter/local-variable shadowing,
+simple reassignment, class/method boundaries and comprehension scopes are accounted
+for. Literal unreachable `if` branches are ignored. Executable files under `examples/`
+and `tests/` remain in scope: directory names never suppress risks automatically.
+Real parseable RSA/EC private keys embedded in Python string/bytes literals are still
+reported, even inside documentation, with redacted snippets. Placeholder PEM headers
+are not classified as real keys in Python. Other file types retain their existing
+text-based PEM detection.
+
+### Coverage boundaries
+
+This is bounded, intrafile static analysis, not whole-program dataflow or runtime
+verification. Dynamic imports, wildcard imports, re-exports, arbitrary wrappers,
+reflection, complex control flow and algorithms supplied by external configuration
+may not resolve. Conditional bindings that disagree are left unresolved rather than
+asserting an imported API. Imported names are trusted as declared; local modules
+masquerading as standard libraries are not followed. Calls inside defined functions
+are examined even if the scanner cannot establish whether the functions run. Finding
+an algorithm constructor establishes use, not its business purpose or exploitability.
+Other languages/configurations still use regex heuristics, including their comments.
+
+Python syntax/encoding errors (including syntax newer than the scanning runtime)
+make the scan **inconclusive**, with no grade or exports. There is no silent regex
+fallback for `.py` files. Run a sufficiently recent Python interpreter for your source.
+
+### Existing baselines
+
+The Python analysis policy is part of the baseline scan-profile hash. Baselines made
+with the previous text-only scanner are rejected as incompatible. Re-scan, review
+the refined findings and explicitly regenerate the baseline; do not automatically
+approve the changed inventory. Python fingerprints use AST structure, preserving
+identity across comment/formatting edits while changing for relevant call/algorithm
+changes. SARIF still points to the actual source call line.

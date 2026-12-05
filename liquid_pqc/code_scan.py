@@ -3,12 +3,16 @@ from __future__ import annotations
 
 import os
 import hashlib
+import io
+import tokenize
 import json
 from pathlib import Path
 import re
 import stat
 from dataclasses import dataclass, field
 from bisect import bisect_right
+
+from .python_scan import analyze_python
 
 SKIP_DIRS = {".git", "node_modules", "venv", ".venv", "dist", "build", "__pycache__", ".next", "vendor", "target"}
 EXTENSIONS = {".py", ".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".java", ".kt", ".go", ".rb", ".php", ".cs",
@@ -84,6 +88,8 @@ class CodeScanResult:
     files_seen: int = 0
     files_eligible: int = 0
     files_scanned: int = 0
+    python_files_scanned: int = 0
+    text_files_scanned: int = 0
     files_skipped: int = 0
     directories_skipped: int = 0
     errors: list[str] = field(default_factory=list)
@@ -126,14 +132,40 @@ def scan_code(root: str, *, exclude_files=()) -> CodeScanResult:
                     raw = fh.read(MAX_FILE_BYTES + 1)
                 if len(raw) > MAX_FILE_BYTES:
                     raise ValueError("file exceeds size limit")
-                content = raw.decode("utf-8")
-            except (OSError, ValueError) as exc:
+                if name.lower().endswith(".py"):
+                    encoding, _ = tokenize.detect_encoding(io.BytesIO(raw).readline)
+                    content = raw.decode(encoding)
+                else:
+                    content = raw.decode("utf-8")
+            except (OSError, ValueError, SyntaxError, LookupError) as exc:
                 result.files_skipped += 1
                 result.errors.append(f"{os.path.relpath(path, root)}: {exc}")
                 continue
-            result.files_scanned += 1
             rel = Path(os.path.relpath(path, root)).as_posix()
             lines = content.splitlines()
+            if name.lower().endswith(".py"):
+                try:
+                    observations = analyze_python(content)
+                except (SyntaxError, ValueError, RecursionError) as exc:
+                    result.files_skipped += 1
+                    line = getattr(exc, "lineno", None)
+                    result.errors.append(f"{rel}:{line or '?'}: Python AST analysis failed ({type(exc).__name__}); "
+                                         "fix the syntax or use a Python runtime supporting this file")
+                    continue
+                result.files_scanned += 1
+                result.python_files_scanned += 1
+                rules = {rule.id: rule for rule in RULES}
+                for observation in observations:
+                    rule = rules[observation.rule_id]
+                    snippet = ("[private key redacted]" if rule.id == "PEM-RSA-KEY" else
+                               lines[observation.line - 1].strip()[:160])
+                    identity = [rule.id, rule.severity, rel, observation.evidence]
+                    fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+                    result.findings.append(CodeFinding(rule.id, rule.severity, rule.title, rule.fix,
+                                                       rel, observation.line, snippet, fingerprint))
+                continue
+            result.files_scanned += 1
+            result.text_files_scanned += 1
             starts = [0] + [m.end() for m in re.finditer("\n", content)]
             for rule in RULES:
                 seen_lines = set()

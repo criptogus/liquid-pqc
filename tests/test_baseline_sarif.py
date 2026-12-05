@@ -6,16 +6,16 @@ from liquid_pqc.cli import main
 
 def test_baseline_tracks_new_duplicates_and_line_moves(tmp_path, capsys):
     source = tmp_path / 'src'; source.mkdir()
-    code = source / 'app.py'; code.write_text('alg = "RS256"\n')
+    code = source / 'app.py'; code.write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")\n')
     baseline = tmp_path / 'baseline.json'
     assert main(['--path', str(source), '--write-baseline', str(baseline), '--json']) == 0
     capsys.readouterr()
-    code.write_text('\n\nalg = "RS256"\n')
+    code.write_text('\n\nimport jwt; jwt.encode(payload, key, algorithm="RS256")\n')
     args = ['--path', str(source), '--baseline', str(baseline), '--fail-on-new', '--json']
     assert main(args) == 0
     result = json.loads(capsys.readouterr().out)
     assert result['baseline']['new'] == 0 and result['baseline']['unchanged'] == 1
-    code.write_text('\nalg = "RS256"\nalg = "RS256"\n')
+    code.write_text('\nimport jwt; jwt.encode(payload, key, algorithm="RS256")\nimport jwt; jwt.encode(payload, key, algorithm="RS256")\n')
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out)['baseline']['new'] == 1
 
@@ -23,7 +23,7 @@ def test_baseline_tracks_new_duplicates_and_line_moves(tmp_path, capsys):
 def test_sarif_has_repository_relative_uri_and_fingerprints(tmp_path, capsys):
     from jsonschema import Draft7Validator
     source = tmp_path / 'src'; source.mkdir()
-    (source / 'my file.py').write_text('alg = "RS256"\n')
+    (source / 'my file.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")\n')
     output = tmp_path / 'scan.sarif'
     assert main(['--path', str(source), '--sarif', str(output), '--sarif-root', str(tmp_path)]) == 0
     sarif = json.loads(output.read_text())
@@ -44,26 +44,26 @@ def baseline_for(source, path):
 
 def test_removed_changed_and_renamed_findings(tmp_path, capsys):
     source = tmp_path / 'src'; source.mkdir()
-    code = source / 'app.py'; code.write_text('alg="RS256"\n')
+    code = source / 'app.py'; code.write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")\n')
     baseline = tmp_path / 'baseline.json'; baseline_for(source, baseline)
     args = ['--path', str(source), '--baseline', str(baseline), '--json', '--fail-on-new']
     code.write_text('print("hello")\n')
     assert main(args) == 0
     result = json.loads(capsys.readouterr().out)
     assert result['baseline'] == {'new': 0, 'unchanged': 0, 'absent': 1}
-    code.write_text('alg="RS512"\n')
+    code.write_text('import jwt; jwt.encode(payload, key, algorithm="RS512")\n')
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out)['baseline']['new'] == 1
-    code.write_text('alg="RS256"\n'); code.rename(source / 'renamed.py')
+    code.write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")\n'); code.rename(source / 'renamed.py')
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out)['baseline']['new'] == 1
 
 
 def test_baseline_does_not_hide_existing_risks_in_sarif_or_score(tmp_path, capsys):
     source = tmp_path / 'src'; source.mkdir()
-    code = source / 'app.py'; code.write_text('alg="RS256"\n')
+    code = source / 'app.py'; code.write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")\n')
     baseline = tmp_path / 'baseline.json'; baseline_for(source, baseline)
-    code.write_text('alg="RS256"\nother="ES256"\n')
+    code.write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")\njwt.encode(payload, key, algorithm="ES256")\n')
     output = tmp_path / 'scan.sarif'
     assert main(['--path', str(source), '--baseline', str(baseline), '--fail-on-new', '--sarif', str(output),
                  '--sarif-root', str(tmp_path), '--json']) == 1
@@ -76,7 +76,7 @@ def test_baseline_does_not_hide_existing_risks_in_sarif_or_score(tmp_path, capsy
 
 
 def test_invalid_baselines_fail_closed(tmp_path, capsys):
-    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('alg="RS256"')
+    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")')
     baseline = tmp_path / 'baseline.json'
     args = ['--path', str(source), '--baseline', str(baseline), '--fail-on-new']
     assert main(args) == 2  # Missing file.
@@ -113,20 +113,20 @@ def test_clean_baseline_valid_but_empty_scan_invalid(tmp_path, capsys):
                  '--sarif-root', str(tmp_path)]) == 2
 
 
-def test_fingerprint_uses_full_source_not_truncated_snippet(tmp_path):
+def test_python_fingerprint_uses_full_call_not_truncated_snippet(tmp_path):
     from liquid_pqc.code_scan import scan_code
     file = tmp_path / 'app.py'
-    prefix = 'alg="RS256"; #' + 'x' * 180
-    file.write_text(prefix + 'a')
+    prefix = 'import jwt; jwt.encode("' + 'x' * 180
+    file.write_text(prefix + 'a", key, algorithm="RS256")')
     first = scan_code(str(tmp_path)).findings[0]
-    file.write_text(prefix + 'b')
+    file.write_text(prefix + 'b", key, algorithm="RS256")')
     second = scan_code(str(tmp_path)).findings[0]
     assert first.snippet == second.snippet and first.fingerprint != second.fingerprint
 
 
 def test_baseline_and_sarif_do_not_export_source_secrets(tmp_path, capsys):
     source = tmp_path / 'src'; source.mkdir()
-    (source / 'app.py').write_text('alg="RS256"; password="synthetic-sensitive-value"\n')
+    (source / 'app.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256"); password="synthetic-sensitive-value"\n')
     baseline, sarif = tmp_path / 'baseline.json', tmp_path / 'scan.sarif'
     assert main(['--path', str(source), '--write-baseline', str(baseline), '--sarif', str(sarif),
                  '--sarif-root', str(tmp_path)]) == 0
@@ -146,7 +146,7 @@ def test_invalid_option_combinations_and_output_collision(tmp_path):
 
 
 def test_external_sarif_scope_and_output_errors(tmp_path):
-    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('alg="RS256"')
+    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")')
     assert main(['--path', str(source), '--sarif', str(tmp_path / 'out.sarif'),
                  '--sarif-root', str(tmp_path / 'unrelated')]) == 2
     assert main(['--path', str(source), '--write-baseline', str(tmp_path / 'missing/baseline.json')]) == 2
@@ -167,7 +167,7 @@ def test_sarif_github_result_limit_is_explicit(tmp_path):
     import pytest
     from liquid_pqc.code_scan import scan_code
     from liquid_pqc.reporting import build_sarif
-    (tmp_path / 'app.py').write_text('alg="RS256"')
+    (tmp_path / 'app.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")')
     finding = scan_code(str(tmp_path)).findings[0]
     with pytest.raises(ValueError, match='25,000'):
         build_sarif([finding] * 25001, str(tmp_path), str(tmp_path))
@@ -176,7 +176,7 @@ def test_sarif_github_result_limit_is_explicit(tmp_path):
 def test_combined_tls_failure_blocks_new_risk_gate_and_reports(tmp_path, capsys):
     from unittest.mock import patch
     from liquid_pqc.tls_scan import TlsResult
-    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('alg="RS256"')
+    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")')
     baseline = tmp_path / 'baseline.json'; baseline_for(source, baseline)
     sarif = tmp_path / 'out.sarif'
     with patch('liquid_pqc.cli.scan_host', return_value=TlsResult(host='localhost', error='timeout')):
@@ -188,7 +188,7 @@ def test_combined_tls_failure_blocks_new_risk_gate_and_reports(tmp_path, capsys)
 
 
 def test_total_score_gate_remains_independent(tmp_path, capsys):
-    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('alg="RS256"')
+    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")')
     baseline = tmp_path / 'baseline.json'; baseline_for(source, baseline)
     assert main(['--path', str(source), '--baseline', str(baseline), '--fail-on-new',
                  '--fail-under', '100', '--json']) == 1
@@ -196,7 +196,7 @@ def test_total_score_gate_remains_independent(tmp_path, capsys):
 
 
 def test_malformed_rule_type_is_an_operational_error(tmp_path):
-    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('alg="RS256"')
+    source = tmp_path / 'src'; source.mkdir(); (source / 'app.py').write_text('import jwt; jwt.encode(payload, key, algorithm="RS256")')
     baseline = tmp_path / 'baseline.json'; baseline_for(source, baseline)
     payload = json.loads(baseline.read_text()); payload['findings'][0]['rule_id'] = []
     baseline.write_text(json.dumps(payload))
