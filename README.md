@@ -73,7 +73,7 @@ Contributions are welcome. Licensed under Apache 2.0.
 Results are **triage within the examined scope**, not readiness certification.
 A grade is calculated only when all requested scans complete. An invalid directory,
 no eligible files, unreadable/oversized eligible files or an inconclusive TLS probe
-produce `score: null`, `grade: null` and exit **2**. JSON (`schema_version: "1.1"`)
+produce `score: null`, `grade: null` and exit **2**. JSON (`schema_version: "1.2"`)
 includes `status` and `coverage`, with counts, exclusions and errors. `code` remains
 the findings list. Dependency/build directories and unsupported extensions are
 outside the scan scope and counted as exclusions. No findings does not establish
@@ -113,3 +113,99 @@ The command requires tests without skips, real local handshakes with both hybrid
 groups, CBOM schema validation and wheel installation/smoke tests. The report
 aggregates results; exit 0 requires all checks to pass. CI also covers Python 3.9,
 3.12 and 3.14 without relying on a public website.
+
+## Baseline: fail only on new code risks
+
+Create a baseline after reviewing the current findings, then commit the baseline
+alongside your code. Baselines are acceptance records, not proof that existing risks
+are safe; changes to them should be reviewed like security policy changes.
+
+```bash
+liquid-pqc --path src --write-baseline .liquid-pqc-baseline.json
+liquid-pqc --path src --baseline .liquid-pqc-baseline.json --fail-on-new --json
+```
+
+`--fail-on-new` returns **1** if any code finding is new, **0** otherwise, and **2**
+for an invalid/incompatible baseline or incomplete scan. It requires `--baseline`.
+Without `--fail-on-new`, comparison is informational. `--fail-under` still applies to
+the **total** score independently; baseline findings never disappear from the scan,
+score, CBOM or SARIF. JSON 1.2 adds `baseline: {new, unchanged, absent}` (or null when
+comparison was not performed) and a fingerprint on each code finding.
+
+Use the same `--path` scope in each checkout. Paths are relative to that scan root,
+so baselines are portable across machines; unrelated projects with identical paths
+and code are not distinguished. Fingerprints include the rule, severity, relative
+path and full matched source line/text, hashed without storing source snippets.
+Leading/trailing whitespace and line-number changes do not create new findings.
+Changed source text or renamed files conservatively count as new. Repeated identical
+findings are counted separately; inserting a duplicate marks one occurrence new,
+although indistinguishable copies cannot be individually tracked. The underlying
+scanner still reports at most one occurrence of each rule per source line.
+
+`absent` means **not observed in the current scope**, not verified remediation.
+Changing rules or scan policy invalidates the baseline instead of silently accepting
+it. Review and regenerate explicitly. Creating and comparing baselines cannot be
+combined in one invocation. An empty findings list is valid only after at least one
+eligible file was successfully scanned. Baseline/output files explicitly supplied
+to the command are excluded from that code scan and counted as skipped.
+
+Baseline and SARIF cover **code only**. If `--site` is also supplied, its findings
+remain in the overall report/score, and an inconclusive TLS scan blocks all exports
+and returns 2. Existing output files are preserved when a scan fails; use fresh
+artifact paths in CI and never upload after exit 2.
+
+## SARIF for GitHub code scanning
+
+```bash
+liquid-pqc --path src --sarif-root . --sarif /tmp/liquid-pqc.sarif
+liquid-pqc --path src --baseline .liquid-pqc-baseline.json --fail-on-new \
+  --sarif-root . --sarif /tmp/liquid-pqc.sarif
+```
+
+`--sarif-root` is the checkout root (defaults to the current working directory).
+The scan directory must be inside it. SARIF 2.1.0 includes rule metadata, severity,
+remediation guidance, URL-escaped repository-relative file paths, line numbers and
+GitHub's `primaryLocationLineHash` fingerprints. The source root is recorded as a
+file URI; source snippets, credentials and TLS targets are not exported. All current
+code findings are included, with `baselineState` when a baseline is supplied. GitHub
+uses its own alert lifecycle; the local `--fail-on-new` policy does not rely on GitHub
+interpreting `baselineState`. More than 25,000 results fails explicitly rather than
+silently truncating findings.
+
+The repository's `code-scanning.yml` workflow uploads SARIF for the scanner source.
+To enforce a reviewed baseline in another repository, use this pattern:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+steps:
+  - uses: actions/checkout@v4
+  - uses: actions/setup-python@v5
+    with:
+      python-version: '3.12'
+  - run: pip install git+https://github.com/criptogus/liquid-pqc
+  - name: Scan and preserve policy outcome
+    id: scan
+    shell: bash
+    run: |
+      set +e
+      liquid-pqc --path src --baseline .liquid-pqc-baseline.json --fail-on-new \
+        --sarif-root . --sarif "$RUNNER_TEMP/liquid-pqc.sarif"
+      status=$?
+      echo "status=$status" >> "$GITHUB_OUTPUT"
+      if [ "$status" -gt 1 ]; then exit "$status"; fi
+  - uses: github/codeql-action/upload-sarif@v4
+    if: steps.scan.outputs.status == '0' || steps.scan.outputs.status == '1'
+    with:
+      sarif_file: ${{ runner.temp }}/liquid-pqc.sarif
+      category: liquid-pqc
+  - name: Enforce new-risk policy
+    if: steps.scan.outputs.status == '1'
+    run: exit 1
+```
+
+The upload step still runs for new risks (exit 1); the final step fails the job.
+No baseline is automatically generated or approved in CI. GitHub code scanning must
+be available for the repository and the upload token must have the required access.
+See [GitHub SARIF support](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support).

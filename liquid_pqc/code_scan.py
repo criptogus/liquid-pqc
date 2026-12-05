@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import json
+from pathlib import Path
 import re
 import stat
 from dataclasses import dataclass, field
@@ -71,6 +74,7 @@ class CodeFinding:
     file: str
     line: int
     snippet: str
+    fingerprint: str = ""
 
 
 @dataclass
@@ -85,9 +89,10 @@ class CodeScanResult:
     errors: list[str] = field(default_factory=list)
 
 
-def scan_code(root: str) -> CodeScanResult:
+def scan_code(root: str, *, exclude_files=()) -> CodeScanResult:
     """Report coverage within supported file types; never rate an empty/partial scan."""
     result = CodeScanResult()
+    excluded = {Path(path).resolve() for path in exclude_files if path}
     if not os.path.isdir(root):
         result.status = "error"
         result.errors.append("The path must be an existing directory.")
@@ -103,6 +108,9 @@ def scan_code(root: str) -> CodeScanResult:
         for name in sorted(filenames):
             result.files_seen += 1
             path = os.path.join(dirpath, name)
+            if not os.path.islink(path) and Path(path).resolve() in excluded:
+                result.files_skipped += 1
+                continue
             eligible = (name == ".env" or name.startswith(".env.") or
                         os.path.splitext(name)[1].lower() in EXTENSIONS | {".pem", ".key"})
             if not eligible:
@@ -124,7 +132,7 @@ def scan_code(root: str) -> CodeScanResult:
                 result.errors.append(f"{os.path.relpath(path, root)}: {exc}")
                 continue
             result.files_scanned += 1
-            rel = os.path.relpath(path, root)
+            rel = Path(os.path.relpath(path, root)).as_posix()
             lines = content.splitlines()
             starts = [0] + [m.end() for m in re.finditer("\n", content)]
             for rule in RULES:
@@ -135,8 +143,11 @@ def scan_code(root: str) -> CodeScanResult:
                         continue
                     seen_lines.add(number)
                     snippet = "[private key redacted]" if rule.id == "PEM-RSA-KEY" else lines[number - 1].strip()[:160]
+                    identity = [rule.id, rule.severity, rel, lines[number - 1].strip(),
+                                "\n".join(line.strip() for line in match.group().splitlines())]
+                    fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
                     result.findings.append(CodeFinding(rule.id, rule.severity, rule.title, rule.fix,
-                                                       rel, number, snippet))
+                                                       rel, number, snippet, fingerprint))
     if result.errors or not result.files_scanned:
         result.status = "inconclusive"
         if not result.files_scanned:

@@ -57,6 +57,22 @@ def main():
                             '\nwith contextlib.redirect_stdout(out): rc=main(["--path", "missing", "--json"])'\
                             '\nr=json.loads(out.getvalue()); assert rc==2 and r["score"] is None')
                     run('installed_wheel_rejects_missing_path', [python, '-c', code], work)
+                    code = """
+import json
+from pathlib import Path
+from liquid_pqc.cli import main
+source = Path('source/app.py')
+source.write_text('alg="RS256"\\n')
+assert main(['--path', 'source', '--write-baseline', 'baseline.json']) == 0
+args = ['--path', 'source', '--baseline', 'baseline.json', '--fail-on-new',
+        '--sarif', 'scan.sarif', '--sarif-root', '.']
+assert main(args) == 0
+source.write_text('alg="RS256"\\nother="ES256"\\n')
+assert main(args) == 1
+report = json.loads(Path('scan.sarif').read_text())
+assert {r['baselineState'] for r in report['runs'][0]['results']} == {'new', 'unchanged'}
+"""
+                    run('installed_wheel_baseline_and_sarif', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)
