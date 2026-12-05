@@ -59,21 +59,21 @@ def _c(text: str, sev: str, use_color: bool) -> str:
 
 def print_report(tls, code, score: int, use_color: bool) -> None:
     letter = grade(score)
-    print(f"\n{BOLD if use_color else ''}Liquid PQC — Prontidão Quântica{RESET if use_color else ''}")
+    print(f"\n{BOLD if use_color else ''}Liquid PQC — Quantum Readiness{RESET if use_color else ''}")
     print("=" * 44)
-    print(f"Nota: {letter}  ({score}/100)\n")
+    print(f"Grade: {letter}  ({score}/100)\n")
     if tls:
         if tls.error:
-            print(f"Site {tls.host}: não foi possível conectar ({tls.error})\n")
+            print(f"Site {tls.host}: could not connect ({tls.error})\n")
         else:
-            print(f"Site {tls.host}: {tls.tls_version}, certificado {tls.cert_algorithm} {tls.cert_key_bits or ''} bits")
-            print(f"  Troca de chaves pós-quântica: {tls.pq_hybrid_group or 'NÃO suportada'}\n")
+            print(f"Site {tls.host}: {tls.tls_version}, certificate {tls.cert_algorithm} {tls.cert_key_bits or ''} bits")
+            print(f"  Post-quantum key exchange: {tls.pq_hybrid_group or 'NOT supported'}\n")
             for f in tls.findings:
                 print(f"  [{_c(f['severity'].upper(), f['severity'], use_color)}] {f['title']}")
                 print(f"      → {f['fix']}")
             print()
     if code is not None:
-        print(f"Código: {len(code)} ocorrência(s) de criptografia vulnerável")
+        print(f"Code: {len(code)} occurrence(s) of vulnerable cryptography")
         by_rule: dict[str, list] = {}
         for f in code:
             by_rule.setdefault(f.rule_id, []).append(f)
@@ -83,27 +83,27 @@ def print_report(tls, code, score: int, use_color: bool) -> None:
             for f in items[:3]:
                 print(f"      {f.file}:{f.line}  {f.snippet[:90]}")
             if len(items) > 3:
-                print(f"      … e mais {len(items) - 3}")
+                print(f"      … and {len(items) - 3} more")
             print(f"      → {f0.fix}")
         print()
     print("-" * 44)
-    print("Selo público, report completo e monitoramento mensal:")
+    print("Public badge, full report and monthly monitoring:")
     print(f"  {LIQUID_URL}\n")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="liquid-pqc",
-                                     description="Mede a prontidão do seu site e código contra computadores quânticos.")
-    parser.add_argument("--site", help="domínio para testar, ex.: suaempresa.com.br")
-    parser.add_argument("--path", help="pasta do código para varrer")
-    parser.add_argument("--json", action="store_true", help="saída em JSON")
-    parser.add_argument("--cbom", metavar="ARQUIVO", help="grava o inventário criptográfico (CycloneDX) neste arquivo")
-    parser.add_argument("--fail-under", type=int, metavar="N", help="sai com erro se a nota for menor que N (para CI)")
+                                     description="Measures how ready your website and code are for quantum computers.")
+    parser.add_argument("--site", help="domain to test, e.g. yourcompany.com")
+    parser.add_argument("--path", help="code folder to scan")
+    parser.add_argument("--json", action="store_true", help="output as JSON")
+    parser.add_argument("--cbom", metavar="FILE", help="write the cryptographic inventory (CycloneDX) to this file")
+    parser.add_argument("--fail-under", type=int, metavar="N", help="exit with an error if the score is below N (for CI)")
     parser.add_argument("--version", action="version", version=f"liquid-pqc {__version__}")
     args = parser.parse_args(argv)
 
     if not args.site and not args.path:
-        parser.error("informe --site e/ou --path")
+        parser.error("provide --site and/or --path")
 
     tls = scan_host(args.site) if args.site else None
     code = scan_path(args.path) if args.path else None
