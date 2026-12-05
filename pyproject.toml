@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liquid-pqc"
+version = "0.1.0"
+description = "Quantum readiness scanner for websites and source code, by Liquid Cybersecurity"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.9"
+dependencies = ["cryptography>=41"]
+keywords = ["post-quantum", "pqc", "ml-kem", "cryptography", "security", "cbom"]
+
+[project.urls]
+Homepage = "https://liquidplatform.org/quantum"
+Repository = "https://github.com/criptogus/liquid-pqc"
+
+[project.scripts]
+liquid-pqc = "liquid_pqc.cli:main"
+
+[tool.setuptools]
+packages = ["liquid_pqc"]
