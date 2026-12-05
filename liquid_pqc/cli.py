@@ -10,7 +10,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 
 from . import __version__
-from .code_scan import scan_path
+from .code_scan import scan_code
 from .tls_scan import scan_host
 
 PENALTY = {"high": 25, "medium": 10, "low": 3, "info": 0}
@@ -33,19 +33,39 @@ def compute_score(severities: list[str]) -> int:
 
 def build_cbom(tls, code) -> dict:
     components = {}
+
+    def add(name, primitive, source, line=None, material=False):
+        key = (name, primitive, material)
+        if key not in components:
+            props = ({"assetType": "related-crypto-material",
+                      "relatedCryptoMaterialProperties": {"type": "private-key"}} if material else
+                     {"assetType": "algorithm", "algorithmProperties": {"primitive": primitive}})
+            components[key] = {"type": "cryptographic-asset", "name": name,
+                               "cryptoProperties": props, "evidence": {"occurrences": []}}
+        occurrence = {"location": source}
+        if line is not None:
+            occurrence["line"] = line
+        if occurrence not in components[key]["evidence"]["occurrences"]:
+            components[key]["evidence"]["occurrences"].append(occurrence)
+
     if tls and tls.cert_algorithm:
-        components[tls.cert_algorithm] = {"primitive": "signature", "source": f"tls:{tls.host}"}
-    for f in code:
-        components.setdefault(f.rule_id, {"primitive": f.title, "source": f"{f.file}:{f.line}"})
+        # Public-key type does not establish the certificate's signature algorithm.
+        add(tls.cert_algorithm, "unknown", f"tls:{tls.host}")
+    if tls and tls.pq_hybrid_group:
+        add(tls.pq_hybrid_group, "combiner", f"tls:{tls.host}")
+    primitives = {"RSA-KEYGEN": "unknown", "RSA-ENCRYPT": "pke", "ECDH": "key-agree",
+                  "ECDSA-SIGN": "signature", "RSA-SIGN": "signature", "WEAK-HASH": "hash",
+                  "AES-128": "block-cipher"}
+    for finding in code:
+        # Rule families remain explicit: textual detection does not establish an exact algorithm.
+        add(finding.rule_id, primitives.get(finding.rule_id, "unknown"), finding.file,
+            finding.line, material=finding.rule_id == "PEM-RSA-KEY")
     return {
         "bomFormat": "CycloneDX", "specVersion": "1.6",
         "serialNumber": f"urn:uuid:{uuid.uuid4()}", "version": 1,
         "metadata": {"timestamp": datetime.now(timezone.utc).isoformat(),
                      "tools": [{"name": "liquid-pqc", "version": __version__}]},
-        "components": [{"type": "cryptographic-asset", "name": name,
-                        "cryptoProperties": {"assetType": "algorithm", "primitive": v["primitive"]},
-                        "evidence": {"occurrences": [{"location": v["source"]}]}}
-                       for name, v in components.items()],
+        "components": list(components.values()),
     }
 
 
@@ -57,17 +77,17 @@ def _c(text: str, sev: str, use_color: bool) -> str:
     return f"{COLORS[sev]}{text}{RESET}" if use_color else text
 
 
-def print_report(tls, code, score: int, use_color: bool) -> None:
-    letter = grade(score)
+def print_report(tls, code, score: int | None, use_color: bool) -> None:
+    letter = grade(score) if score is not None else None
     print(f"\n{BOLD if use_color else ''}Liquid PQC — Quantum Readiness{RESET if use_color else ''}")
     print("=" * 44)
-    print(f"Grade: {letter}  ({score}/100)\n")
+    print(f"Grade: {letter}  ({score}/100)\n" if score is not None else "Inconclusive result — no grade.\n")
     if tls:
         if tls.error:
-            print(f"Site {tls.host}: could not connect ({tls.error})\n")
+            print(f"Site {tls.host}: inconclusive scan ({tls.error})\n")
         else:
             print(f"Site {tls.host}: {tls.tls_version}, certificate {tls.cert_algorithm} {tls.cert_key_bits or ''} bits")
-            print(f"  Post-quantum key exchange: {tls.pq_hybrid_group or 'NOT supported'}\n")
+            print(f"  Post-quantum key exchange: {tls.pq_hybrid_group or 'not confirmed'}\n")
             for f in tls.findings:
                 print(f"  [{_c(f['severity'].upper(), f['severity'], use_color)}] {f['title']}")
                 print(f"      → {f['fix']}")
@@ -100,30 +120,49 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cbom", metavar="FILE", help="write the cryptographic inventory (CycloneDX) to this file")
     parser.add_argument("--fail-under", type=int, metavar="N", help="exit with an error if the score is below N (for CI)")
     parser.add_argument("--version", action="version", version=f"liquid-pqc {__version__}")
+    parser.add_argument("--openssl", default="openssl", help="OpenSSL 3.5+ executable for PQ TLS")
+    parser.add_argument("--cafile", help="trusted certificate authorities file")
     args = parser.parse_args(argv)
 
     if not args.site and not args.path:
         parser.error("provide --site and/or --path")
 
-    tls = scan_host(args.site) if args.site else None
-    code = scan_path(args.path) if args.path else None
+    tls = scan_host(args.site, openssl=args.openssl, cafile=args.cafile) if args.site else None
+    scan = scan_code(args.path) if args.path else None
+    code = scan.findings if scan else None
+    incomplete = bool((tls and (tls.error or tls.status != "complete")) or
+                      (scan and scan.status != "complete"))
     severities = [f["severity"] for f in (tls.findings if tls else [])] + [f.severity for f in (code or [])]
-    if tls and tls.error:
-        severities.append("high")
-    score = compute_score(severities)
+    score = None if incomplete else compute_score(severities)
 
     if args.cbom:
-        with open(args.cbom, "w", encoding="utf-8") as fh:
-            json.dump(build_cbom(tls, code or []), fh, indent=2, ensure_ascii=False)
+        if incomplete:
+            print("CBOM not exported: incomplete scan.", file=sys.stderr)
+        else:
+            try:
+                with open(args.cbom, "w", encoding="utf-8") as fh:
+                    json.dump(build_cbom(tls, code or []), fh, indent=2, ensure_ascii=False)
+            except OSError as exc:
+                print(f"Failed to write CBOM: {exc}", file=sys.stderr)
+                return 2
 
     if args.json:
-        print(json.dumps({"score": score, "grade": grade(score),
+        print(json.dumps({"schema_version": "1.1", "status": "inconclusive" if incomplete else "complete",
+                          "score": score, "grade": grade(score) if score is not None else None,
+                          "coverage": {k: v for k, v in asdict(scan).items() if k != "findings"} if scan else None,
                           "tls": asdict(tls) if tls else None,
                           "code": [asdict(f) for f in code] if code is not None else None,
                           "report_url": LIQUID_URL}, indent=2, ensure_ascii=False))
     else:
         print_report(tls, code, score, sys.stdout.isatty())
+        if scan:
+            print(f"Coverage: {scan.files_scanned}/{scan.files_eligible} eligible files; "
+                  f"{scan.files_skipped} skipped; {scan.directories_skipped} excluded directories.")
+            for error in scan.errors:
+                print(f"  {error}")
 
+    if incomplete:
+        return 2
     if args.fail_under is not None and score < args.fail_under:
         return 1
     return 0

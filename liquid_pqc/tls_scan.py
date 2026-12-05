@@ -1,22 +1,25 @@
-"""TLS scanner: certificate algorithm and post-quantum hybrid key exchange support."""
+"""Authenticated TLS probes delegated to OpenSSL; no handcrafted key material."""
 from __future__ import annotations
 
-import os
+import ipaddress
+import re
 import socket
 import ssl
-import struct
+import subprocess
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 
-# IANA TLS group codepoints for hybrid post-quantum key exchange
-PQ_GROUPS = {
-    0x11EC: "X25519MLKEM768",
-    0x11EB: "SecP256r1MLKEM768",
-}
+PQ_GROUPS = {0x11EC: "X25519MLKEM768", 0x11EB: "SecP256r1MLKEM768"}
 
-ML_KEM_Q = 3329
+
+@dataclass
+class ProbeResult:
+    group: str
+    status: str  # supported, rejected, inconclusive
+    detail: str
 
 
 @dataclass
@@ -30,91 +33,40 @@ class TlsResult:
     pq_hybrid_group: str | None = None
     error: str | None = None
     findings: list[dict] = field(default_factory=list)
+    status: str = "inconclusive"
+    probes: list[ProbeResult] = field(default_factory=list)
 
 
-def _fake_mlkem768_encap_key() -> bytes:
-    """Random but well-formed ML-KEM-768 encapsulation key (passes modulus check)."""
-    coeffs = [int.from_bytes(os.urandom(2), "big") % ML_KEM_Q for _ in range(768)]
-    packed = bytearray()
-    for i in range(0, 768, 2):
-        a, b = coeffs[i], coeffs[i + 1]
-        packed += bytes([a & 0xFF, (a >> 8) | ((b & 0x0F) << 4), b >> 4])
-    return bytes(packed) + os.urandom(32)
-
-
-def _ext(ext_type: int, data: bytes) -> bytes:
-    return struct.pack("!HH", ext_type, len(data)) + data
-
-
-def _client_hello(host: str, group: int) -> bytes:
-    sni = host.encode()
-    server_name = _ext(0x0000, struct.pack("!HBH", len(sni) + 3, 0, len(sni)) + sni)
-    groups = _ext(0x000A, struct.pack("!HH", 2, group))
-    sig_algs_list = [0x0403, 0x0503, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601, 0x0807]
-    sig_algs = _ext(0x000D, struct.pack("!H", 2 * len(sig_algs_list)) + b"".join(struct.pack("!H", s) for s in sig_algs_list))
-    versions = _ext(0x002B, bytes([2]) + struct.pack("!H", 0x0304))
-    psk_modes = _ext(0x002D, bytes([1, 1]))
-    if group == 0x11EC:
-        share = _fake_mlkem768_encap_key() + os.urandom(32)
-    else:
-        share = b"\x04" + os.urandom(64) + _fake_mlkem768_encap_key()
-    entry = struct.pack("!HH", group, len(share)) + share
-    key_share = _ext(0x0033, struct.pack("!H", len(entry)) + entry)
-    alpn_proto = b"http/1.1"
-    alpn = _ext(0x0010, struct.pack("!HB", len(alpn_proto) + 1, len(alpn_proto)) + alpn_proto)
-    extensions = server_name + groups + sig_algs + versions + psk_modes + key_share + alpn
-
-    ciphers = struct.pack("!HHH", 0x1301, 0x1302, 0x1303)
-    body = (
-        struct.pack("!H", 0x0303) + os.urandom(32)
-        + bytes([32]) + os.urandom(32)
-        + struct.pack("!H", len(ciphers)) + ciphers
-        + bytes([1, 0])
-        + struct.pack("!H", len(extensions)) + extensions
-    )
-    handshake = bytes([1]) + len(body).to_bytes(3, "big") + body
-    return bytes([0x16, 0x03, 0x01]) + struct.pack("!H", len(handshake)) + handshake
-
-
-HRR_RANDOM = bytes.fromhex("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C")
-
-
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = b""
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        if not chunk:
-            raise ConnectionError("connection closed")
-        buf += chunk
-    return buf
-
-
-def probe_pq_group(host: str, group: int, port: int = 443, timeout: float = 8.0) -> bool:
-    """True when the server accepts the hybrid group in a real ServerHello."""
-    with socket.create_connection((host, port), timeout=timeout) as sock:
-        sock.sendall(_client_hello(host, group))
-        header = _recv_exact(sock, 5)
-        if header[0] != 0x16:
-            return False
-        body = _recv_exact(sock, struct.unpack("!H", header[3:5])[0])
-        if body[0] != 2:
-            return False
-        random = body[6:38]
-        if random == HRR_RANDOM:
-            return False
-        pos = 38
-        sid_len = body[pos]
-        pos += 1 + sid_len + 2 + 1
-        ext_total = struct.unpack("!H", body[pos:pos + 2])[0]
-        pos += 2
-        end = pos + ext_total
-        while pos + 4 <= end:
-            etype, elen = struct.unpack("!HH", body[pos:pos + 4])
-            data = body[pos + 4:pos + 4 + elen]
-            if etype == 0x0033 and len(data) >= 2:
-                return struct.unpack("!H", data[:2])[0] == group
-            pos += 4 + elen
-        return False
+def probe_pq_group(host: str, group: int, port: int = 443, timeout: float = 8.0,
+                   openssl: str = "openssl", cafile: str | None = None) -> ProbeResult:
+    name = PQ_GROUPS[group]
+    endpoint = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    try:
+        ipaddress.ip_address(host)
+        verify = ["-verify_ip", host]
+    except ValueError:
+        verify = ["-verify_hostname", host]
+    command = [openssl, "s_client", "-connect", endpoint, "-servername", host,
+               "-tls1_3", "-groups", name, "-verify_return_error", *verify,
+               "-brief", "-no_ign_eof"]
+    if cafile:
+        command += ["-CAfile", cafile]
+    try:
+        proc = subprocess.run(command, input="", capture_output=True, text=True,
+                              timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return ProbeResult(name, "inconclusive", f"{type(exc).__name__}: backend unavailable or timed out")
+    output = proc.stdout + "\n" + proc.stderr
+    # -brief prints only after the handshake. Require trust, protocol and selected group.
+    negotiated = re.search(r"(?:Negotiated TLS1[.]3 group|Server Temp Key):\s*" +
+                           re.escape(name) + r"(?:\s|,|$)", output)
+    if (proc.returncode == 0 and "CONNECTION ESTABLISHED" in output and
+            "Protocol version: TLSv1.3" in output and "Verification: OK" in output and negotiated):
+        return ProbeResult(name, "supported", "Authenticated TLS 1.3 handshake completed")
+    # A peer alert is evidence of rejection, not proof the server cannot support PQC.
+    if re.search(r"(?:(?:sslv3|ssl/tls) alert handshake failure|(?:tlsv1|ssl/tls) alert protocol version)", output):
+        return ProbeResult(name, "rejected", "Server rejected the attempt with this group")
+    return ProbeResult(name, "inconclusive", "Handshake not confirmed; check backend, network and certificate trust")
 
 
 def _cert_info(cert: x509.Certificate) -> tuple[str, int | None]:
@@ -132,11 +84,21 @@ def _cert_info(cert: x509.Certificate) -> tuple[str, int | None]:
     return type(key).__name__, None
 
 
-def scan_host(target: str, port: int = 443, timeout: float = 8.0) -> TlsResult:
-    host = target.replace("https://", "").replace("http://", "").split("/")[0].split(":")[0]
-    result = TlsResult(host=host)
+def scan_host(target: str, port: int = 443, timeout: float = 8.0,
+              openssl: str = "openssl", cafile: str | None = None) -> TlsResult:
+    result = TlsResult(host=target)
     try:
-        ctx = ssl.create_default_context()
+        parsed = urlsplit(target if "://" in target else "//" + target)
+        if parsed.scheme and parsed.scheme not in ("http", "https"):
+            raise ValueError("unsupported URL scheme")
+        if not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("invalid host")
+        host = parsed.hostname.encode("idna").decode("ascii")
+        if any(c.isspace() for c in host):
+            raise ValueError("invalid host")
+        port = parsed.port or port
+        result.host = host
+        ctx = ssl.create_default_context(cafile=cafile)
         with socket.create_connection((host, port), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as tls:
                 result.reachable = True
@@ -145,18 +107,22 @@ def scan_host(target: str, port: int = 443, timeout: float = 8.0) -> TlsResult:
         cert = x509.load_der_x509_certificate(der)
         result.cert_algorithm, result.cert_key_bits = _cert_info(cert)
         result.cert_issuer = cert.issuer.rfc4514_string()
-    except Exception as exc:  # noqa: BLE001 - report any failure to the user
+    except (OSError, ValueError) as exc:
         result.error = f"{type(exc).__name__}: {exc}"
         return result
 
     for code, name in PQ_GROUPS.items():
-        try:
-            if probe_pq_group(host, code, port, timeout):
-                result.pq_hybrid_group = name
-                break
-        except Exception:  # noqa: BLE001 - unsupported group simply means "no"
-            continue
-
+        probe = probe_pq_group(host, code, port, timeout, openssl, cafile)
+        result.probes.append(probe)
+        if probe.status == "supported":
+            result.pq_hybrid_group = name
+            result.status = "complete"
+            break
+    else:
+        if all(p.status == "rejected" for p in result.probes):
+            result.status = "complete"
+        else:
+            result.error = "Inconclusive PQ probe: " + "; ".join(p.group + ": " + p.detail for p in result.probes)
     _build_findings(result)
     return result
 
@@ -168,10 +134,10 @@ def _build_findings(r: TlsResult) -> None:
             "title": f"Hybrid post-quantum key exchange enabled ({r.pq_hybrid_group})",
             "fix": "Nothing to do. Keep your server and CDN up to date.",
         })
-    else:
+    elif r.status == "complete":
         r.findings.append({
             "id": "TLS-PQ-MISSING", "severity": "high",
-            "title": "Server does not accept post-quantum key exchange (hybrid ML-KEM)",
+            "title": "Server rejected the post-quantum key exchange attempts (hybrid ML-KEM)",
             "fix": "Enable X25519MLKEM768: OpenSSL 3.5+, recent nginx/Caddy, or a CDN with PQC (Cloudflare already offers it). "
                    "This protects traffic against 'harvest now, decrypt later'.",
         })
@@ -190,7 +156,7 @@ def _build_findings(r: TlsResult) -> None:
         })
     r.findings.append({
         "id": "CERT-CLASSICAL", "severity": "low",
-        "title": f"Certificate uses a classical signature ({alg})",
+        "title": f"Certificate public key: {alg}",
         "fix": "Expected today: ML-DSA certificates are not yet accepted by browsers. "
                "Plan the switch once certificate authorities offer them.",
     })

@@ -9,6 +9,9 @@ pip install git+https://github.com/criptogus/liquid-pqc
 liquid-pqc --site yourcompany.com --path .
 ```
 
+For `--site`, install OpenSSL 3.5+ with hybrid group support (or select the
+executable with `--openssl`). Code scanning does not need this backend.
+
 ## Why this matters now
 
 - **Harvest now, decrypt later.** Data captured today (contracts, health, financial records) can be decrypted once quantum computers arrive.
@@ -64,3 +67,49 @@ The scanner is and will remain free. For a **public "Quantum Ready" badge**, a f
 - ML-DSA certificates are not yet accepted by browsers, so a classical certificate is a low-severity warning, not a failure.
 
 Contributions are welcome. Licensed under Apache 2.0.
+
+## Reliability and automation
+
+Results are **triage within the examined scope**, not readiness certification.
+A grade is calculated only when all requested scans complete. An invalid directory,
+no eligible files, unreadable/oversized eligible files or an inconclusive TLS probe
+produce `score: null`, `grade: null` and exit **2**. JSON (`schema_version: "1.1"`)
+includes `status` and `coverage`, with counts, exclusions and errors. `code` remains
+the findings list. Dependency/build directories and unsupported extensions are
+outside the scan scope and counted as exclusions. No findings does not establish
+that quantum-vulnerable cryptography is absent.
+
+Exit codes: **0** scan complete and policy satisfied; **1** grade below
+`--fail-under`; **2** operational error or inconclusive scan. CBOM export is blocked
+for incomplete scans. The CBOM contains detected rule families, all their occurrences
+and TLS evidence; it is not an exhaustive inventory of cryptographic algorithms.
+
+### TLS backend
+
+Website scanning requires **OpenSSL 3.5+** with both hybrid groups available.
+It does not construct TLS messages or keys manually. A positive result requires a
+complete TLS 1.3 handshake, chain validation, hostname/IP verification and the
+selected group.
+
+```bash
+liquid-pqc --site example.com --openssl /path/to/openssl
+liquid-pqc --site https://internal.example:8443 --cafile internal-ca.pem
+```
+
+Missing/old backends, timeouts, trust failures and invalid responses are
+**inconclusive**, not evidence of missing PQ support. Attempts appear in `tls.probes`.
+An explicit rejection only establishes that the attempt was rejected. A connection
+with a forced group confirms support, not ordinary client preference. Website scans
+connect to the target; source code is analyzed locally.
+
+### Validating changes
+
+```bash
+python -m pip install '.[test]'
+python scripts/validate.py --openssl /path/to/openssl --output validation-report.json
+```
+
+The command requires tests without skips, real local handshakes with both hybrid
+groups, CBOM schema validation and wheel installation/smoke tests. The report
+aggregates results; exit 0 requires all checks to pass. CI also covers Python 3.9,
+3.12 and 3.14 without relying on a public website.

@@ -1,0 +1,73 @@
+"""One-command release checks. Exit 0=validated, 1=failed, 2=runner error."""
+from __future__ import annotations
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import venv
+import xml.etree.ElementTree as ET
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--openssl', required=True, help='OpenSSL 3.5+ executable')
+    parser.add_argument('--output', required=True, type=Path, help='Aggregate JSON report')
+    args = parser.parse_args()
+    repo = Path(__file__).resolve().parents[1]
+    env = dict(os.environ, LIQUID_PQC_TEST_OPENSSL=args.openssl, LIQUID_PQC_REQUIRE_TLS_TESTS='1')
+    env.pop('PYTHONPATH', None)
+    checks = []
+    with tempfile.TemporaryDirectory(prefix='liquid-pqc-validation-') as temp:
+        work = Path(temp)
+        def run(name, command, cwd=repo):
+            proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True)
+            checks.append({'name': name, 'exit_code': proc.returncode,
+                           'output': (proc.stdout + proc.stderr)[-16000:]})
+            print(f'{name}: {"PASS" if proc.returncode == 0 else "FAIL"}', flush=True)
+            return proc.returncode == 0
+        junit = work / 'tests.xml'
+        run('tests', [sys.executable, '-m', 'pytest', '-q', '--tb=short', f'--junitxml={junit}'])
+        if junit.exists():
+            cases = list(ET.parse(junit).iter('testcase'))
+            skipped = sum(c.find('skipped') is not None for c in cases)
+            checks.append({'name': 'nonempty_tests_without_skips', 'exit_code': 0 if cases and not skipped else 1,
+                           'tests': len(cases), 'skipped': skipped})
+        else:
+            checks.append({'name': 'nonempty_tests_without_skips', 'exit_code': 1})
+        dist = work / 'dist'
+        if run('build', [sys.executable, '-m', 'build', '--outdir', str(dist)]):
+            wheels = list(dist.glob('*.whl'))
+            if len(wheels) != 1:
+                checks.append({'name': 'wheel_exists', 'exit_code': 1})
+            else:
+                target = work / 'venv'
+                venv.EnvBuilder(with_pip=True, system_site_packages=True).create(target)
+                python = str(target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python'))
+                if run('install_wheel', [python, '-m', 'pip', 'install', '--no-deps', '--ignore-installed', str(wheels[0])], work):
+                    clean = work / 'source'; clean.mkdir(); (clean / 'app.py').write_text('print("hello")\n')
+                    code = ('import io,json,contextlib; from liquid_pqc.cli import main; '
+                            'out=io.StringIO(); '\
+                            '\nwith contextlib.redirect_stdout(out): rc=main(["--path", "source", "--json"])'\
+                            '\nr=json.loads(out.getvalue()); assert rc==0 and r["status"]=="complete" and r["score"]==100')
+                    run('installed_wheel_cli', [python, '-c', code], work)
+                    code = ('import io,json,contextlib; from liquid_pqc.cli import main; out=io.StringIO(); '\
+                            '\nwith contextlib.redirect_stdout(out): rc=main(["--path", "missing", "--json"])'\
+                            '\nr=json.loads(out.getvalue()); assert rc==2 and r["score"] is None')
+                    run('installed_wheel_rejects_missing_path', [python, '-c', code], work)
+    failed = sum(c['exit_code'] != 0 for c in checks)
+    report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2) + '\n')
+    print(f'{report["passed"]}/{report["total"]} checks passed; report: {args.output}')
+    return 1 if failed or not checks else 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as exc:
+        print(f'Validation runner error: {exc}', file=sys.stderr)
+        sys.exit(2)
