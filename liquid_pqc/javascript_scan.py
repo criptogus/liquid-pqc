@@ -6,6 +6,7 @@ produce observations. Dynamic bindings deliberately remain unresolved.
 from __future__ import annotations
 
 import re
+import hashlib
 from tree_sitter import Language, Parser
 import tree_sitter_javascript
 import tree_sitter_typescript
@@ -14,11 +15,12 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from .python_scan import Observation, PEM
 from .jose_parameters import ByteLiteral, contains_escaped
 from .jose_keys import KeyObject, generated_pair
+from .jose_imports import IMPORT_METHODS, UNRESOLVED_KEY, imported_key
 from .jose_builder import JoseBuilder, HEADER_METHODS, GENERAL_METHODS
 from .javascript_crypto import (JOSE_BUILDERS, JOSE_SUBPATHS, JWT_SETTERS,
                                 jose_algorithm, jose_calls, webcrypto_calls)
 
-JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v6'
+JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v7'
 JAVASCRIPT_EXTENSIONS = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'}
 PARSER_PROFILE = {'tree-sitter': '0.23.2', 'javascript': '0.23.1', 'typescript': '0.23.2'}
 MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken', 'jose': 'jose'}
@@ -108,6 +110,7 @@ class Analyzer:
         self.builder_values = {}
         self.escaped_literals = {}
         self.key_values = {}
+        self.import_lines = set()
 
     def resolve(self, node):
         if not node:
@@ -150,6 +153,8 @@ class Analyzer:
                 return ByteLiteral(bytes(int(v) for v in value))
             return None
         if node.type == 'call_expression':
+            if node.id in self.key_values:
+                return UNRESOLVED_KEY  # Import promises are not CryptoKeys until awaited.
             function = field(node, 'function')
             receiver = field(function, 'object')
             args = children(field(node, 'arguments'))
@@ -310,19 +315,23 @@ class Analyzer:
                     self.bind(text(field(spec, 'alias')) or name, imported)
 
     def emit(self, rule, node, api, detail=None, location=None):
+        source_digest = hashlib.sha256(repr(canonical(node)).encode('utf-8')).hexdigest()
         self.observations.append(Observation(rule, (location or node).start_point.row + 1,
-                                             repr((api, detail, canonical(node)))))
+                                             repr((api, detail, source_digest))))
 
     def call(self, node):
         api = self.resolve(field(node, 'function'))
         args = children(field(node, 'arguments'))
         values = [self.literal(arg) for arg in args]
+        if api in {'jose.' + method for method in IMPORT_METHODS}:
+            self.key_values[node.id] = imported_key(api[5:], values)
+            self.import_lines.update(range(node.start_point.row + 1, node.end_point.row + 2))
         for argument in args:
             self.invalidate_builders(argument)
         if api and api.startswith('webcrypto.subtle.'):
             for rule, detail in webcrypto_calls(api.removeprefix('webcrypto.subtle.'), values):
                 self.emit(rule, node, api, detail)
-        for rule, detail in jose_calls(api, values):
+        for rule, detail in jose_calls(api, values, self.key_values.get(node.id)):
             self.emit(rule, node, api, detail)
         function = field(node, 'function')
         if function and function.type == 'member_expression':
@@ -475,7 +484,11 @@ class Analyzer:
             self.visit(child)
         if node.type == 'await_expression':
             operand = children(node)[0]
-            if operand.type == 'call_expression' and self.resolve(field(operand, 'function')) == 'jose.generateKeyPair':
+            while operand.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
+                operand = children(operand)[0]
+            if operand.id in self.key_values:
+                self.key_values[node.id] = self.key_values[operand.id]
+            elif operand.type == 'call_expression' and self.resolve(field(operand, 'function')) == 'jose.generateKeyPair':
                 self.key_values[node.id] = generated_pair([self.literal(arg) for arg in children(field(operand, 'arguments'))])
         if node.type == 'new_expression':
             api = self.resolve(field(node, 'constructor'))
@@ -496,16 +509,21 @@ def analyze_javascript(source, extension='.js'):
     analyzer = Analyzer()
     analyzer.visit(tree.root_node)
     for node in walk(tree.root_node):
+        if node.type == 'object':
+            names = {string_value(field(pair, 'key')) or text(field(pair, 'key')) for pair in children(node) if pair.type == 'pair'}
+            if 'kty' in names and names & {'d', 'k'}:
+                analyzer.import_lines.update(range(node.start_point.row + 1, node.end_point.row + 2))
         value = string_value(node)
         if value:
             for match in PEM.finditer(value):
+                analyzer.import_lines.update(range(node.start_point.row + 1, node.end_point.row + 2))
                 try:
                     load_pem_private_key(match.group().encode(), password=None)
                 except (ValueError, TypeError, UnsupportedAlgorithm):
                     continue
-                analyzer.emit('PEM-RSA-KEY', node, 'embedded-private-key', match.group())
+                analyzer.emit('PEM-RSA-KEY', node, 'embedded-private-key', hashlib.sha256(match.group().encode()).hexdigest())
     grouped = {}
     for observation in analyzer.observations:
         grouped.setdefault((observation.line, observation.rule_id), set()).add(observation.evidence)
-    return [Observation(rule, line, repr(sorted(evidence)))
+    return [Observation(rule, line, repr(sorted(evidence)), line in analyzer.import_lines)
             for (line, rule), evidence in sorted(grouped.items())]

@@ -81,6 +81,8 @@ def valid_parameters(parameters, header, key=None):
             ephemeral = parameters['epk']
             if not isinstance(ephemeral, KeyObject) or ephemeral.kind != 'private' or not ephemeral.algorithm.startswith('ECDH-ES'):
                 return False
+            if ephemeral.usages is not None and 'deriveBits' not in ephemeral.usages:
+                return False
             if isinstance(key, KeyObject) and ephemeral.curve != key.curve:
                 return False
         for name in {'apu', 'apv'} & parameters.keys():
@@ -115,7 +117,7 @@ def configuration_evidence(parameters, options):
     import hashlib
     def stable(value):
         if isinstance(value, KeyObject):
-            return ('key', value.algorithm, value.kind, value.curve)
+            return ('key', value.algorithm, value.kind, value.curve, value.usages, value.bits)
         if isinstance(value, ByteLiteral):
             return ('bytes', len(value.value), hashlib.sha256(value.value).hexdigest())
         if isinstance(value, dict):

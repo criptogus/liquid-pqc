@@ -54,7 +54,12 @@ def main():
         app.write_text("// crypto.createHash('md5')\nconst example = `RSA.generate(2048)`;\n")
         clean = command('clean_source', ['--path', 'source', '--json'])
         checks.append(dict(name='clean_score', passed=json.loads(clean.stdout)['score'] == 100))
-        app.write_text("import * as j from 'jose';\nconst pair=await j.generateKeyPair('ECDH-ES');\nnew j.CompactEncrypt(data).setProtectedHeader({alg:'ECDH-ES',enc:'A256GCM'}).setKeyManagementParameters({epk:pair.privateKey}).encrypt(pair.publicKey);\n")
+        # Exercise imports through the installed CLI without requiring Node.
+        fixture = run('import_fixture', ['-c', "import json; from cryptography.hazmat.primitives.asymmetric import ec; from cryptography.hazmat.primitives import serialization as s; k=ec.generate_private_key(ec.SECP256R1()); print(json.dumps(dict(private=k.private_bytes(s.Encoding.PEM,s.PrivateFormat.PKCS8,s.NoEncryption()).decode(),public=k.public_key().public_bytes(s.Encoding.PEM,s.PublicFormat.SubjectPublicKeyInfo).decode())))"])
+        keys = json.loads(fixture.stdout)
+        # Synthetic fixture material is not useful report evidence.
+        checks[-1]['stdout'] = '[generated test key fixture redacted]'
+        app.write_text("import * as j from 'jose';\nconst epk=await j.importPKCS8(" + json.dumps(keys['private']) + ",'ECDH-ES'); const recipient=await j.importSPKI(" + json.dumps(keys['public']) + ",'ECDH-ES');\nnew j.CompactEncrypt(data).setProtectedHeader({alg:'ECDH-ES',enc:'A256GCM'}).setKeyManagementParameters({epk}).encrypt(recipient);\n")
         command('baseline_create', ['--path', 'source', '--write-baseline', 'baseline.json'])
         flags = ['--path', 'source', '--baseline', 'baseline.json', '--fail-on-new', '--sarif', 'scan.sarif', '--cbom', 'cbom.json', '--json']
         command('baseline_unchanged', flags)

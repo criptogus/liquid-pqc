@@ -51,6 +51,7 @@ class Observation:
     rule_id: str
     line: int
     evidence: str
+    redacted: bool = False
 
 
 class LocalNames(ast.NodeVisitor):
