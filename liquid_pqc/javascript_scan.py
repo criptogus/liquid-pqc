@@ -13,11 +13,12 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from .python_scan import Observation, PEM
 from .jose_parameters import ByteLiteral, contains_escaped
+from .jose_keys import KeyObject, generated_pair
 from .jose_builder import JoseBuilder, HEADER_METHODS, GENERAL_METHODS
 from .javascript_crypto import (JOSE_BUILDERS, JOSE_SUBPATHS, JWT_SETTERS,
                                 jose_algorithm, jose_calls, webcrypto_calls)
 
-JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v5'
+JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v6'
 JAVASCRIPT_EXTENSIONS = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'}
 PARSER_PROFILE = {'tree-sitter': '0.23.2', 'javascript': '0.23.1', 'typescript': '0.23.2'}
 MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken', 'jose': 'jose'}
@@ -106,6 +107,7 @@ class Analyzer:
         self.builder_invalid = set()
         self.builder_values = {}
         self.escaped_literals = {}
+        self.key_values = {}
 
     def resolve(self, node):
         if not node:
@@ -129,6 +131,8 @@ class Analyzer:
     def literal(self, node):
         if not node:
             return None
+        if node.type == 'await_expression':
+            return self.key_values.get(node.id)
         if node.type == 'identifier':
             value = self.constants.get(text(node))
             return None if contains_escaped(value, self.escaped_literals) else value
@@ -333,6 +337,8 @@ class Analyzer:
                     state.invalidate()
                 if method == terminal:
                     terminal_options = values[1] if len(values) == 2 else {} if len(values) == 1 or general else None
+                    if not general:
+                        state.key = values[0] if values else None
                     entries = state.resolved_entries(self.escaped_literals, terminal_options)
                     if (general and not args) or (not general and args):
                         fields = [('alg', 'signature')] if signing else [('alg', 'management'), ('enc', 'content')]
@@ -349,9 +355,15 @@ class Analyzer:
                 else:
                     self.builder_values[node.id] = state.step(method, values)
         if api is None and not (function and function.type == 'member_expression' and self.builder(field(function, 'object'))):
-            for value in values:
-                if isinstance(value, (dict, list, ByteLiteral)):
+            pending = list(values)
+            while pending:
+                value = pending.pop()
+                if isinstance(value, (dict, list, ByteLiteral, KeyObject)) and id(value) not in self.escaped_literals:
                     self.escaped_literals[id(value)] = value
+                    if isinstance(value, dict):
+                        pending.extend(value.values())
+                    elif isinstance(value, list):
+                        pending.extend(value)
                     for builder in self.builders.values():
                         if id(value) in builder.header_sources:
                             builder.invalidate()
@@ -450,15 +462,21 @@ class Analyzer:
                         else:
                             self.builders[text(name)] = state
                 elif name.type == 'object_pattern':
+                    resolved = self.literal(value)
+                    resolved = resolved if isinstance(resolved, dict) else {}
                     for pair in children(name):
                         if pair.type == 'shorthand_property_identifier_pattern':
-                            self.bind(text(pair), api + '.' + text(pair) if api else None)
+                            self.bind(text(pair), api + '.' + text(pair) if api else None, resolved.get(text(pair)))
                         elif pair.type == 'pair_pattern' and field(pair, 'value').type == 'identifier':
                             key = text(field(pair, 'key'))
-                            self.bind(text(field(pair, 'value')), api + '.' + key if api else None)
+                            self.bind(text(field(pair, 'value')), api + '.' + key if api else None, resolved.get(key))
             return
         for child in children(node):
             self.visit(child)
+        if node.type == 'await_expression':
+            operand = children(node)[0]
+            if operand.type == 'call_expression' and self.resolve(field(operand, 'function')) == 'jose.generateKeyPair':
+                self.key_values[node.id] = generated_pair([self.literal(arg) for arg in children(field(operand, 'arguments'))])
         if node.type == 'new_expression':
             api = self.resolve(field(node, 'constructor'))
             if api and api.startswith('jose.') and api[5:] in JOSE_BUILDERS:

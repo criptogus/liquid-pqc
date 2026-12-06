@@ -158,6 +158,19 @@ source.write_text("import {CompactEncrypt} from 'jose'; new CompactEncrypt(data)
 assert scan_code('js-source').findings == []
 """
                     run('installed_wheel_jose_parameters_and_crit', [python, '-c', code], work)
+                    code = """
+from pathlib import Path
+from liquid_pqc.code_scan import scan_code
+source = Path('js-source/app.tsx')
+prefix = "import * as j from 'jose'; const pair=await j.generateKeyPair('ECDH-ES');\\n"
+operation = "new j.CompactEncrypt(data).setProtectedHeader({alg:'ECDH-ES',enc:'A256GCM'}).setKeyManagementParameters({epk:pair.privateKey}).encrypt(pair.publicKey)"
+source.write_text(prefix + operation)
+result = scan_code('js-source')
+assert result.status == 'complete' and any(f.rule_id == 'ECDH' and f.line == 2 for f in result.findings)
+source.write_text(prefix + operation.replace('epk:pair.privateKey', 'epk:pair.publicKey'))
+assert not any(f.line == 2 for f in scan_code('js-source').findings)
+"""
+                    run('installed_wheel_jose_key_propagation', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -411,7 +411,7 @@ Fingerprints include the resolved algorithm and its protected/unprotected header
 bucket, while SARIF points to the terminal call. Moving an algorithm between header
 buckets is therefore a baseline change even when the terminal statement is unchanged.
 
-The v5 JS/TS policy changes the baseline profile. Review and regenerate older
+The v6 JS/TS policy changes the baseline profile. Review and regenerate older
 baselines explicitly; existing findings remain visible in baseline comparisons and
 SARIF. No additional runtime dependencies are needed for this extension.
 
@@ -538,6 +538,46 @@ create an additional vulnerability finding by itself.
 
 Parameter and option objects (including nested references) participate in escape
 checks. Fingerprints include their resolved static configuration; byte evidence is
-represented by length and a digest rather than raw byte contents. Existing v4
-baselines are incompatible with this v5 policy and require explicit review and
+represented by length and a digest rather than raw byte contents. Older
+baselines are incompatible with the current v6 policy and require explicit review and
 regeneration. No new runtime dependencies are required.
+
+### Generated key objects and ephemeral ECDH keys
+
+The JS/TS scanner tracks `await jose.generateKeyPair(algorithm, options)` through
+`const` bindings, direct property reads, simple object destructuring (including
+renamed bindings), aliases, and literal object containers. Supported metadata
+covers RSA, ECDSA, Ed25519, and ECDH key pairs. It records algorithm, public/private
+kind, and curve, without generating keys or executing inspected code.
+
+```typescript
+import { generateKeyPair, CompactEncrypt } from 'jose';
+const recipient = await generateKeyPair('ECDH-ES', { crv: 'P-256' });
+const { privateKey: ephemeral } = await generateKeyPair('ECDH-ES', { crv: 'P-256' });
+await new CompactEncrypt(payload)
+  .setProtectedHeader({ alg: 'ECDH-ES', enc: 'A256GCM' })
+  .setKeyManagementParameters({ epk: ephemeral })
+  .encrypt(recipient.publicKey);
+```
+
+The [JOSE key-management implementation](https://github.com/panva/jose/blob/main/src/lib/key_management.ts)
+accepts a private ECDH key as the `epk` input; its generated header contains the
+public JWK. The scanner accepts this input only with resolved private ECDH
+provenance and checks curve agreement when the recipient key is also resolved.
+Public keys, raw/example JWKs, incompatible keys, unresolved `epk` inputs, and
+collisions with an existing `epk` header suppress operation inference. This also
+applies to each GeneralEncrypt recipient; an incompatible entry suppresses the
+whole operation. Known generated keys are checked against signing/encryption
+headers, but never supply a missing `alg`.
+
+This is bounded source analysis, not runtime key validation. Imported keys,
+Node KeyObjects, WebCrypto-produced keys, unawaited promises, callbacks, dynamic
+properties, and interprocedural key flows are not resolved as key provenance.
+External keys still permit the existing explicit-header detection when no `epk`
+provenance is required. Unknown calls invalidate reachable tracked objects.
+Generation calls retain their independent findings even when a later operation
+is unresolved. Runtime support and successful cryptographic execution are not
+established by these findings.
+
+Key metadata participates in stable fingerprints. This v6 analysis policy requires
+review and regeneration of older baselines. No new runtime dependencies are added.

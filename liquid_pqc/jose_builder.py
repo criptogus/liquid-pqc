@@ -1,5 +1,6 @@
 """Shared, sequential state for the supported JOSE builders and their entry handles."""
 from dataclasses import dataclass, field
+from .jose_keys import KeyObject, compatible_key
 from .jose_parameters import ByteLiteral, crit_options, valid_critical, valid_parameters, configuration_evidence
 from .javascript_crypto import (JWT_SETTERS, RSA_SIGNATURES, EC_SIGNATURES,
                                 RSA_ENCRYPTION, ECDH_ALGORITHMS)
@@ -27,9 +28,10 @@ class JoseBuilder:
     entries: list = field(default_factory=list, repr=False)
     options: dict = field(default_factory=dict)
     parameters: object = None
+    key: object = None
 
     def remember(self, value):
-        if isinstance(value, (dict, list, ByteLiteral)):
+        if isinstance(value, (dict, list, ByteLiteral, KeyObject)):
             if id(value) in self.header_sources:
                 return
             self.header_sources[id(value)] = value
@@ -39,7 +41,7 @@ class JoseBuilder:
     def evidence(self, index, terminal_options):
         entry = self.root().entries[index] if index is not None else self
         options = entry.options if index is not None else terminal_options
-        return configuration_evidence(entry.parameters, options)
+        return configuration_evidence({'parameters': entry.parameters, 'key': entry.key if isinstance(entry.key, KeyObject) else None}, options)
 
     def root(self):
         return self.parent if self.parent is not None else self
@@ -59,6 +61,8 @@ class JoseBuilder:
                     self.invalidate()
                     return self
                 child = JoseBuilder('Signature' if add == 'addSignature' else 'Recipient', parent=root, options=options)
+                child.key = arguments[0]
+                child.remember(child.key)
                 child.remember(options)
                 root.entries.append(child)
                 return child
@@ -125,7 +129,9 @@ class JoseBuilder:
             signing = self.kind in {'SignJWT', 'CompactSign', 'FlattenedSign'}
             if header is None or not valid_critical(self.headers, terminal_options, signing, self.kind in {'SignJWT', 'CompactSign'}):
                 return []
-            if not signing and not valid_parameters(self.parameters, header):
+            if not compatible_key(self.key, header, signing):
+                return []
+            if not signing and not valid_parameters(self.parameters, header, self.key):
                 return []
             return [(None, self.headers, header)]
         if not root.valid or not root.entries or root.header_sources.keys() & escaped.keys():
@@ -142,6 +148,8 @@ class JoseBuilder:
                 header.update(bucket)
             if not isinstance(header.get('alg'), str):
                 return []
+            if not compatible_key(entry.key, header, root.kind == 'GeneralSign'):
+                return []
             if root.kind == 'GeneralSign':
                 if header['alg'] not in SIGNING_ALGORITHMS:
                     return []
@@ -152,7 +160,7 @@ class JoseBuilder:
                     return []
                 if len(root.entries) > 1 and header['alg'] in {'dir', 'ECDH-ES'}:
                     return []
-                if not valid_parameters(entry.parameters, header):
+                if not valid_parameters(entry.parameters, header, entry.key):
                     return []
             if not valid_critical(buckets, entry.options, root.kind == 'GeneralSign'):
                 return []
