@@ -12,11 +12,11 @@ import tree_sitter_typescript
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from .python_scan import Observation, PEM
-from .jose_builder import JoseBuilder, HEADER_METHODS
+from .jose_builder import JoseBuilder, HEADER_METHODS, GENERAL_METHODS
 from .javascript_crypto import (JOSE_BUILDERS, JOSE_SUBPATHS, JWT_SETTERS,
                                 jose_algorithm, jose_calls, webcrypto_calls)
 
-JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v3'
+JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v4'
 JAVASCRIPT_EXTENSIONS = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'}
 PARSER_PROFILE = {'tree-sitter': '0.23.2', 'javascript': '0.23.1', 'typescript': '0.23.2'}
 MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken', 'jose': 'jose'}
@@ -132,6 +132,8 @@ class Analyzer:
             return None if id(value) in self.escaped_literals else value
         if node.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
             return self.literal(children(node)[0])
+        if node.type in {'true', 'false'}:
+            return node.type == 'true'
         if node.type == 'number':
             raw = text(node).replace('_', '')
             try:
@@ -201,7 +203,7 @@ class Analyzer:
                 function = field(child, 'function')
                 if function and function.type == 'member_expression':
                     receiver = field(function, 'object')
-                    if receiver.type == 'identifier' and text(field(function, 'property')) not in {'sign', 'encrypt'} | HEADER_METHODS | JWT_SETTERS:
+                    if receiver.type == 'identifier' and text(field(function, 'property')) not in {'sign', 'encrypt'} | HEADER_METHODS | JWT_SETTERS | GENERAL_METHODS:
                         self.builder_invalid.add(text(receiver))
             loop_write = child.type == 'for_in_statement' and not any(c.type in {'let', 'const'} for c in child.children)
             if loop_write or child.type in {'assignment_expression', 'augmented_assignment_expression', 'update_expression'}:
@@ -244,7 +246,7 @@ class Analyzer:
             if child.type in {'identifier', 'shorthand_property_identifier'}:
                 state = self.builders.get(text(child))
                 if state:
-                    state.valid = False
+                    state.invalidate()
 
     def import_names(self, node):
         source = MODULES.get(string_value(field(node, 'source')))
@@ -286,30 +288,34 @@ class Analyzer:
             state = self.builder(field(function, 'object'))
             method = text(field(function, 'property'))
             if state:
-                signing = state.kind in {'SignJWT', 'CompactSign', 'FlattenedSign'}
+                root = state.root()
+                signing = root.kind in {'SignJWT', 'CompactSign', 'FlattenedSign', 'GeneralSign'}
                 terminal = 'sign' if signing else 'encrypt'
+                general = root.kind in {'GeneralSign', 'GeneralEncrypt'}
+                if any(arg.type == 'spread_element' for arg in args):
+                    state.invalidate()
                 if method == terminal:
-                    if state.header_sources.keys() & self.escaped_literals.keys():
-                        state.valid = False
-                    header = state.combined_header()
-                    if header is not None and args:
+                    entries = state.resolved_entries(self.escaped_literals)
+                    if (general and not args) or (not general and args):
                         fields = [('alg', 'signature')] if signing else [('alg', 'management'), ('enc', 'content')]
-                        for key, context in fields:
-                            rule = jose_algorithm(header.get(key), context)
-                            if rule:
-                                self.emit(rule, node, 'jose.' + state.kind + '.' + method,
-                                          (key, header.get(key), next(bucket for bucket, values in state.headers.items() if key in values)),
-                                          field(function, 'property'))
+                        for index, buckets, header in entries:
+                            for key, context in fields:
+                                rule = jose_algorithm(header.get(key), context)
+                                if rule:
+                                    detail = (key, header.get(key), next(bucket for bucket, values in buckets.items() if key in values))
+                                    if general:
+                                        detail = (index, detail)
+                                    self.emit(rule, node, 'jose.' + root.kind + '.' + method,
+                                              detail, field(function, 'property'))
                 else:
-                    state.configure(method, values)
-                    self.builder_values[node.id] = state
+                    self.builder_values[node.id] = state.step(method, values)
         if api is None and not (function and function.type == 'member_expression' and self.builder(field(function, 'object'))):
             for value in values:
                 if isinstance(value, (dict, list)):
                     self.escaped_literals[id(value)] = value
                     for builder in self.builders.values():
                         if id(value) in builder.header_sources:
-                            builder.valid = False
+                            builder.invalidate()
             if function and function.type == 'subscript_expression':
                 self.invalidate_builders(field(function, 'object'))
         first = values[0] if values else None
@@ -389,14 +395,21 @@ class Analyzer:
                     self.invalidate_builders(value)
                 self.visit(value)
             name = field(node, 'name')
-            # Mutable declarations are deliberately unresolved.
-            if node.parent.type == 'lexical_declaration' and any(c.type == 'const' for c in node.parent.children):
+            # Untracked bindings must not leave a parent trusting an escaped entry.
+            state = self.builder(value)
+            constant = node.parent.type == 'lexical_declaration' and any(c.type == 'const' for c in node.parent.children)
+            if state and (not constant or name.type != 'identifier'):
+                state.invalidate()
+            if constant:
                 api = self.resolve(value)
                 if name.type == 'identifier':
                     state = self.builder(value)
                     self.bind(text(name), api, self.literal(value))
-                    if state and text(name) not in self.invalid | self.builder_invalid:
-                        self.builders[text(name)] = state
+                    if state:
+                        if text(name) in self.invalid | self.builder_invalid:
+                            state.invalidate()
+                        else:
+                            self.builders[text(name)] = state
                 elif name.type == 'object_pattern':
                     for pair in children(name):
                         if pair.type == 'shorthand_property_identifier_pattern':

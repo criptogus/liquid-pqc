@@ -345,7 +345,8 @@ are recognized when the target runtime permits loading `jose` that way. Default
 imports are not assumed because `jose` has no default export.
 
 Supported fluent builders are `SignJWT`, `CompactSign`, `FlattenedSign`,
-`EncryptJWT`, `CompactEncrypt` and `FlattenedEncrypt`. Detection requires a literal
+`EncryptJWT`, `CompactEncrypt`, `FlattenedEncrypt`, `GeneralSign` and
+`GeneralEncrypt`. Detection requires a literal
 header configuration followed by the appropriate `sign` or `encrypt`
 terminal call. Common JWT claim setters may appear in between. A configured builder
 may be assigned to a `const` and used later. Header-only setup, payload strings,
@@ -403,13 +404,74 @@ contexts conservatively invalidate it; fully local builders can still be analyze
 Escapes through call arguments, object/array containers and assignments also suppress
 inference. Header objects passed to unresolved functions become unknown. Mutable
 `let`/`var` builders, computed method access, interprocedural execution, arbitrary
-indirect mutations and general/multi-recipient builders remain outside the model.
+indirect mutations remain outside the model.
 Conservative invalidation can miss real risks, including calls before a later write.
 
 Fingerprints include the resolved algorithm and its protected/unprotected header
 bucket, while SARIF points to the terminal call. Moving an algorithm between header
 buckets is therefore a baseline change even when the terminal statement is unchanged.
 
-The v3 JS/TS policy changes the baseline profile. Review and regenerate older
+The v4 JS/TS policy changes the baseline profile. Review and regenerate older
 baselines explicitly; existing findings remain visible in baseline comparisons and
 SARIF. No additional runtime dependencies are needed for this extension.
+
+
+### General JWS signatures and JWE recipients
+
+`GeneralSign` and `GeneralEncrypt` support multiple entries, including fluent chains,
+staged configuration, direct `const` aliases, and their documented package subpaths.
+No `jose` or Node runtime is installed or executed to inspect source.
+
+- `GeneralSign.addSignature(key)` returns a signature handle with its own protected
+  and unprotected headers. Headers are not set on the parent signer.
+- `GeneralEncrypt` owns protected and shared unprotected headers. Each
+  `addRecipient(key)` returns a recipient handle with a per-recipient unprotected
+  header. Recipient handles cannot set the parent's protected/shared headers.
+- Handles can add another entry, call `done()` to return the parent, or invoke the
+  parent's zero-argument `sign()`/`encrypt()`. Configuration alone creates no finding.
+- `GeneralEncrypt.setAdditionalAuthenticatedData(data)` preserves the tracked
+  algorithms; the bytes are not interpreted. Entry keys are not validated.
+
+```typescript
+import { GeneralSign, GeneralEncrypt } from 'jose';
+const signer = new GeneralSign(payload);
+const first = signer.addSignature(rsaPrivateKey);
+const second = signer.addSignature(ecPrivateKey);
+first.setProtectedHeader({ alg: 'RS256' });
+second.setUnprotectedHeader({ alg: 'ES256' });
+await signer.sign(); // RSA-SIGN and ECDSA-SIGN at this terminal call.
+
+await new GeneralEncrypt(payload)
+  .setProtectedHeader({ enc: 'A128GCM' })
+  .addRecipient(rsaPublicKey).setUnprotectedHeader({ alg: 'RSA-OAEP-256' })
+  .addRecipient(ecPublicKey).setUnprotectedHeader({ alg: 'ECDH-ES+A256KW' })
+  .encrypt(); // RSA-ENCRYPT, ECDH and AES-128.
+```
+
+The scanner checks the entire operation before emitting findings: at least one
+entry must exist, every entry must have resolved supported algorithm strings, and
+header buckets must be disjoint within each entry. Identical field names on separate
+signatures/recipients are allowed. All recipients must agree on `enc`; `dir` and
+unwrapped `ECDH-ES` are allowed only for a single recipient. All signatures must
+agree on protected `b64` (default `true`); explicit `false` requires `crit: ['b64']`.
+An unresolved, escaped or invalid entry suppresses inference for its whole operation,
+including sibling entries. The existing conservative control-flow handling applies
+to parent builders and entry handles alike. Already emitted terminal findings are
+not changed by later additions.
+
+These checks follow the official
+[GeneralSign API](https://github.com/panva/jose/blob/main/src/jws/general/sign.ts)
+and [GeneralEncrypt API](https://github.com/panva/jose/blob/main/src/jwe/general/encrypt.ts).
+Support is bounded: entry options must be omitted or a literal empty object;
+custom critical parameters, `setKeyManagementParameters`, unknown algorithms and
+unsupported methods remain unresolved. The scanner does not fully validate keys,
+header constraints, argument types or runtime/library-version support. Supported
+algorithms without an existing risk rule do not create findings; this is not a
+claim that they are quantum-safe.
+
+Reporting retains one finding per rule/source line. Evidence includes every affected
+entry's ordinal, algorithm and header bucket, so repeated algorithms in multiple
+entries remain represented in fingerprints. Adding/removing/reordering affected
+entries can change the aggregate identity. Comment/formatting changes and line moves
+preserve it. SARIF points to the actual terminal call, and baseline comparisons keep
+existing risks visible alongside newly detected ones.

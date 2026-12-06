@@ -129,6 +129,22 @@ source.write_text("import {FlattenedSign} from 'jose'; const b=new FlattenedSign
 assert scan_code('js-source').findings == []
 """
                     run('installed_wheel_staged_jose_builders', [python, '-c', code], work)
+                    code = """
+from pathlib import Path
+from liquid_pqc.code_scan import scan_code
+source = Path('js-source/app.tsx')
+source.write_text("import {GeneralSign} from 'jose'; const g=new GeneralSign(data); g.addSignature(k1).setProtectedHeader({alg:'RS256'}); g.addSignature(k2).setUnprotectedHeader({alg:'ES256'}); g.sign()")
+result = scan_code('js-source')
+assert result.status == 'complete' and {f.rule_id for f in result.findings} == {'RSA-SIGN', 'ECDSA-SIGN'}
+source.write_text("import {GeneralEncrypt} from 'jose'; new GeneralEncrypt(data).setProtectedHeader({enc:'A128GCM'}).addRecipient(k1).setUnprotectedHeader({alg:'RSA-OAEP'}).addRecipient(k2).setUnprotectedHeader({alg:'ECDH-ES+A256KW'}).encrypt()")
+result = scan_code('js-source')
+assert result.status == 'complete' and {f.rule_id for f in result.findings} == {'RSA-ENCRYPT', 'ECDH', 'AES-128'}
+source.write_text("import {GeneralEncrypt} from 'jose'; new GeneralEncrypt(data).setProtectedHeader({enc:'A128GCM'}).addRecipient(k1).setUnprotectedHeader({alg:'dir'}).addRecipient(k2).setUnprotectedHeader({alg:'RSA-OAEP'}).encrypt()")
+assert scan_code('js-source').findings == []
+source.write_text("import {GeneralSign} from 'jose'; const g=new GeneralSign(data); const s=g.addSignature(key).setProtectedHeader({alg:'RS256'}); mutate(s); g.sign()")
+assert scan_code('js-source').findings == []
+"""
+                    run('installed_wheel_general_jose_builders', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)
