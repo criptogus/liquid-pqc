@@ -145,6 +145,19 @@ source.write_text("import {GeneralSign} from 'jose'; const g=new GeneralSign(dat
 assert scan_code('js-source').findings == []
 """
                     run('installed_wheel_general_jose_builders', [python, '-c', code], work)
+                    code = """
+from pathlib import Path
+from liquid_pqc.code_scan import scan_code
+source = Path('js-source/app.tsx')
+source.write_text("import {GeneralEncrypt} from 'jose'; const g=new GeneralEncrypt(data).setProtectedHeader({enc:'A256GCM',crit:['custom'],custom:1}); g.addRecipient(key,{crit:{custom:true}}).setUnprotectedHeader({alg:'ECDH-ES'}).setKeyManagementParameters({apu:new Uint8Array([1])}); g.encrypt()")
+result = scan_code('js-source')
+assert result.status == 'complete' and [f.rule_id for f in result.findings] == ['ECDH']
+source.write_text("import {GeneralSign} from 'jose'; new GeneralSign(data).addSignature(key,{crit:{custom:true}}).setProtectedHeader({alg:'RS256',crit:['custom']}).sign()")
+assert scan_code('js-source').findings == []
+source.write_text("import {CompactEncrypt} from 'jose'; new CompactEncrypt(data).setProtectedHeader({alg:'A128GCMKW',enc:'A256GCM'}).setKeyManagementParameters({iv:new Uint8Array(16)}).encrypt(key)")
+assert scan_code('js-source').findings == []
+"""
+                    run('installed_wheel_jose_parameters_and_crit', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)

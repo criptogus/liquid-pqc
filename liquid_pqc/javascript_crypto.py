@@ -2,6 +2,8 @@
 
 These helpers consume resolved literal arguments, never source text or runtime code.
 """
+from .jose_parameters import crit_options
+
 RSA_SIGNATURES = {'RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512'}
 EC_SIGNATURES = {'ES256', 'ES384', 'ES512', 'ES256K'}
 RSA_ENCRYPTION = {'RSA-OAEP', 'RSA-OAEP-256', 'RSA-OAEP-384', 'RSA-OAEP-512', 'RSA1_5'}
@@ -74,6 +76,8 @@ def jose_calls(api, values):
             yield rule, algorithm
     elif len(values) >= 3 and isinstance(values[2], dict):
         options = values[2]
+        if 'crit' in options and crit_options({'crit': options['crit']}) is None:
+            return
         if method in {'jwtVerify', 'compactVerify', 'flattenedVerify', 'generalVerify'}:
             fields = [('algorithms', 'signature')]
         elif method in {'jwtDecrypt', 'compactDecrypt', 'flattenedDecrypt', 'generalDecrypt'}:
@@ -86,7 +90,7 @@ def jose_calls(api, values):
                 for algorithm in algorithms:
                     rule = jose_algorithm(algorithm, context)
                     if rule:
-                        yield rule, (key, algorithm)
+                        yield rule, (key, algorithm, sorted(options.get('crit', {}).items()))
 
 
 def algorithm_name(value):
