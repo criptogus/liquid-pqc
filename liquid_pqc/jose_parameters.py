@@ -1,5 +1,6 @@
 """Bounded static validation of JOSE options and raw key-management inputs."""
 from dataclasses import dataclass
+from .jose_keys import KeyObject
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ def valid_critical(buckets, options, signing, compact=False):
     return True
 
 
-def valid_parameters(parameters, header):
+def valid_parameters(parameters, header, key=None):
     if parameters is None:
         return True
     if not isinstance(parameters, dict):
@@ -75,8 +76,14 @@ def valid_parameters(parameters, header):
     if not isinstance(algorithm, str):
         return False
     if algorithm.startswith('ECDH-ES'):
-        allowed, generated = {'apu', 'apv'}, {'epk'}
-        for name in allowed & parameters.keys():
+        allowed, generated = {'apu', 'apv', 'epk'}, {'epk'}
+        if 'epk' in parameters:
+            ephemeral = parameters['epk']
+            if not isinstance(ephemeral, KeyObject) or ephemeral.kind != 'private' or not ephemeral.algorithm.startswith('ECDH-ES'):
+                return False
+            if isinstance(key, KeyObject) and ephemeral.curve != key.curve:
+                return False
+        for name in {'apu', 'apv'} & parameters.keys():
             if not isinstance(parameters[name], ByteLiteral):
                 return False
             generated.add(name)
@@ -107,6 +114,8 @@ def configuration_evidence(parameters, options):
     """Stable evidence without runtime object identities or raw byte material."""
     import hashlib
     def stable(value):
+        if isinstance(value, KeyObject):
+            return ('key', value.algorithm, value.kind, value.curve)
         if isinstance(value, ByteLiteral):
             return ('bytes', len(value.value), hashlib.sha256(value.value).hexdigest())
         if isinstance(value, dict):
