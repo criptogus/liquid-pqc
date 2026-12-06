@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import ipaddress
 import re
-import socket
-import ssl
 import subprocess
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
@@ -37,9 +35,8 @@ class TlsResult:
     probes: list[ProbeResult] = field(default_factory=list)
 
 
-def probe_pq_group(host: str, group: int, port: int = 443, timeout: float = 8.0,
-                   openssl: str = "openssl", cafile: str | None = None) -> ProbeResult:
-    name = PQ_GROUPS[group]
+def _client_command(host, port, openssl, cafile):
+    """Use the same trust and peer-identity policy for every handshake."""
     endpoint = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
     try:
         ipaddress.ip_address(host)
@@ -47,10 +44,31 @@ def probe_pq_group(host: str, group: int, port: int = 443, timeout: float = 8.0,
     except ValueError:
         verify = ["-verify_hostname", host]
     command = [openssl, "s_client", "-connect", endpoint, "-servername", host,
-               "-tls1_3", "-groups", name, "-verify_return_error", *verify,
-               "-brief", "-no_ign_eof"]
+               "-verify_return_error", *verify, "-no_ign_eof"]
     if cafile:
         command += ["-CAfile", cafile]
+    return command
+
+
+def _peer_certificate(host, port, timeout, openssl, cafile):
+    # Do not use Python's ssl module: Apple Python can be linked to LibreSSL
+    # without TLS 1.3 even when the selected external backend supports it.
+    command = _client_command(host, port, openssl, cafile) + ["-showcerts"]
+    proc = subprocess.run(command, input="", capture_output=True, text=True,
+                          timeout=timeout, check=False)
+    output = proc.stdout
+    protocol = re.search(r"^New, (TLSv1(?:\.[0-3])?), Cipher is (?!\(NONE\))\S+", output, re.MULTILINE)
+    verified = re.search(r"^\s*Verify return code: 0 \(ok\)\s*$", output, re.MULTILINE)
+    pem = re.search(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", output)
+    if proc.returncode != 0 or not protocol or not verified or not pem:
+        raise ValueError("Authenticated certificate handshake not confirmed; check backend, network and certificate trust")
+    return protocol.group(1), x509.load_pem_x509_certificate(pem.group().encode('ascii'))
+
+
+def probe_pq_group(host: str, group: int, port: int = 443, timeout: float = 8.0,
+                   openssl: str = "openssl", cafile: str | None = None) -> ProbeResult:
+    name = PQ_GROUPS[group]
+    command = _client_command(host, port, openssl, cafile) + ["-tls1_3", "-groups", name, "-brief"]
     try:
         proc = subprocess.run(command, input="", capture_output=True, text=True,
                               timeout=timeout, check=False)
@@ -98,16 +116,12 @@ def scan_host(target: str, port: int = 443, timeout: float = 8.0,
             raise ValueError("invalid host")
         port = parsed.port or port
         result.host = host
-        ctx = ssl.create_default_context(cafile=cafile)
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=host) as tls:
-                result.reachable = True
-                result.tls_version = tls.version()
-                der = tls.getpeercert(binary_form=True)
-        cert = x509.load_der_x509_certificate(der)
+        protocol, cert = _peer_certificate(host, port, timeout, openssl, cafile)
+        result.reachable = True
+        result.tls_version = protocol
         result.cert_algorithm, result.cert_key_bits = _cert_info(cert)
         result.cert_issuer = cert.issuer.rfc4514_string()
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         result.error = f"{type(exc).__name__}: {exc}"
         return result
 

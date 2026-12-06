@@ -78,13 +78,13 @@ def certificate(tmp_path):
 
 
 @contextmanager
-def server(openssl, certificate, group):
+def server(openssl, certificate, group, version='-tls1_3'):
     key, cert = certificate
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     proc = subprocess.Popen([openssl, 's_server', '-accept', f'127.0.0.1:{port}', '-cert', cert,
-                             '-key', key, '-groups', group, '-tls1_3', '-www', '-quiet'],
+                             '-key', key, '-groups', group, version, '-www', '-quiet'],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         deadline = time.monotonic() + 5
@@ -164,3 +164,95 @@ def test_real_scan_host_finds_pq_and_handles_missing_backend(openssl, certificat
 def test_invalid_target_is_operational_error(target):
     result = scan_host(target)
     assert result.error and result.status == 'inconclusive'
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('group', ['X25519', 'X25519MLKEM768'])
+def test_scan_does_not_require_python_tls13(openssl, certificate, group):
+    # Reproduce Apple Python/LibreSSL even on CI with a modern Python TLS stack.
+    with server(openssl, certificate, group) as port:
+        with patch('ssl.create_default_context', side_effect=AssertionError('Python TLS must not be used')):
+            result = scan_host(f'localhost:{port}', openssl=openssl, cafile=certificate[1])
+    assert result.status == 'complete', result
+    assert result.tls_version == 'TLSv1.3'
+    assert result.cert_algorithm == 'RSA' and result.cert_key_bits == 2048
+    assert result.pq_hybrid_group == (None if group == 'X25519' else group)
+
+
+@pytest.mark.integration
+def test_certificate_retrieval_enforces_trust_and_identity(openssl, certificate):
+    with server(openssl, certificate, 'X25519MLKEM768:X25519') as port:
+        for target, cafile in [('localhost', None), ('127.0.0.1', certificate[1])]:
+            result = scan_host(f'{target}:{port}', openssl=openssl, cafile=cafile)
+            assert result.status == 'inconclusive' and result.error
+            assert not result.reachable and not result.probes and not result.findings
+
+
+def certificate_output(certificate, protocol='TLSv1.3'):
+    from pathlib import Path
+    return (Path(certificate[1]).read_text() + f'\nNew, {protocol}, Cipher is TLS_AES_256_GCM_SHA384\n'
+            'Verify return code: 0 (ok)\n')
+
+
+@pytest.mark.parametrize('change,rc', [
+    ('missing_certificate', 0), ('malformed_certificate', 0),
+    ('missing_protocol', 0), ('missing_verification', 0),
+    ('untrusted', 0), ('no_cipher', 0), ('valid', 1),
+])
+def test_certificate_handshake_requires_complete_authenticated_evidence(certificate, change, rc):
+    output = certificate_output(certificate)
+    if change == 'missing_certificate':
+        output = output[output.index('New,'):]
+    elif change == 'malformed_certificate':
+        output = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n' + output[output.index('New,'):]
+    elif change == 'missing_protocol':
+        output = output.replace('New, TLSv1.3', 'Unconfirmed')
+    elif change == 'missing_verification':
+        output = output.replace('Verify return code: 0 (ok)', '')
+    elif change == 'untrusted':
+        output = output.replace('Verify return code: 0 (ok)', 'Verify return code: 18 (self-signed certificate)')
+    elif change == 'no_cipher':
+        output = output.replace('TLS_AES_256_GCM_SHA384', '(NONE)')
+    with patch('liquid_pqc.tls_scan.subprocess.run', return_value=subprocess.CompletedProcess([], rc, output, '')) as run:
+        result = scan_host('localhost', openssl='/chosen/openssl', cafile=certificate[1])
+    assert result.status == 'inconclusive' and result.error
+    assert not result.reachable and not result.findings and not result.probes
+    assert run.call_count == 1
+
+
+@pytest.mark.parametrize('exc', [FileNotFoundError(), subprocess.TimeoutExpired('openssl', 1)])
+def test_certificate_backend_failure_stays_inconclusive(exc):
+    with patch('liquid_pqc.tls_scan.subprocess.run', side_effect=exc):
+        result = scan_host('localhost')
+    assert result.status == 'inconclusive' and result.error
+    assert not result.findings and not result.probes
+
+
+@pytest.mark.parametrize('host,endpoint,verify', [
+    ('localhost', 'localhost:8443', '-verify_hostname'),
+    ('127.0.0.1', '127.0.0.1:8443', '-verify_ip'),
+    ('[::1]', '[::1]:8443', '-verify_ip'),
+])
+def test_certificate_command_uses_selected_backend_and_identity(certificate, host, endpoint, verify):
+    from liquid_pqc.tls_scan import ProbeResult
+    with patch('liquid_pqc.tls_scan.subprocess.run', return_value=subprocess.CompletedProcess([], 0, certificate_output(certificate), '')) as run:
+        with patch('liquid_pqc.tls_scan.probe_pq_group', return_value=ProbeResult('X25519MLKEM768', 'supported', 'verified')):
+            result = scan_host(f'{host}:8443', timeout=2, openssl='/selected/openssl', cafile=certificate[1])
+    assert result.status == 'complete'
+    command = run.call_args.args[0]
+    assert command[0] == '/selected/openssl'
+    assert command[command.index('-connect') + 1] == endpoint
+    assert verify in command and '-verify_return_error' in command
+    assert command[command.index('-CAfile') + 1] == certificate[1]
+    assert '-showcerts' in command and '-no_ign_eof' in command
+    assert run.call_args.kwargs['timeout'] == 2
+
+
+@pytest.mark.integration
+def test_tls12_metadata_is_preserved(openssl, certificate):
+    with server(openssl, certificate, 'X25519', version='-tls1_2') as port:
+        result = scan_host(f'localhost:{port}', openssl=openssl, cafile=certificate[1])
+    assert result.status == 'complete', result
+    assert result.tls_version == 'TLSv1.2'
+    assert any(f['id'] == 'TLS-VERSION' for f in result.findings)
+    assert result.pq_hybrid_group is None
