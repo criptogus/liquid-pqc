@@ -18,3 +18,13 @@ For key provenance changes, also require the installed-wheel key-propagation che
 9. Record the actual test count, packaging result, OpenSSL version and limitations in the PR. Check remote CI on the final commit.
 
 The runner uses generated local certificates and local servers, never a public site. A real PQ handshake with verified hostname and trust is required. Do not disable trust validation, silently skip unavailable OpenSSL capabilities or interpret execution failures as a passing readiness grade.
+
+
+For TLS compatibility changes, preserve trust, hostname/IP verification, timeouts,
+protocol/certificate evidence, and inconclusive handling. Run real TLS 1.2, TLS 1.3,
+classical-only and hybrid fixtures, including the regression that disables Python's
+TLS context. Validate GitHub-installed artifacts with `scripts/verify_installed.py`
+and an explicit expected commit using matching copied tests outside the checkout.
+For the Apple LibreSSL regression, run both the actual Apple Python 3.9 environment
+and a modern OpenSSL-linked Python; record provenance and separate reports. Branch
+validation does not establish that main already contains an unmerged fix.

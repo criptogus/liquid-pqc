@@ -87,7 +87,10 @@ and TLS evidence; it is not an exhaustive inventory of cryptographic algorithms.
 ### TLS backend
 
 Website scanning requires **OpenSSL 3.5+** with both hybrid groups available.
-It does not construct TLS messages or keys manually. A positive result requires a
+Both certificate retrieval and PQ probes use the selected executable, including
+its trust store (or the explicit `--cafile`). Python builds linked to older LibreSSL
+do not need native TLS 1.3 support. It does not construct TLS messages or keys
+manually. A positive result requires a
 complete TLS 1.3 handshake, chain validation, hostname/IP verification and the
 selected group.
 
@@ -581,3 +584,26 @@ established by these findings.
 
 Key metadata participates in stable fingerprints. This v6 analysis policy requires
 review and regeneration of older baselines. No new runtime dependencies are added.
+
+
+### Verifying a GitHub-installed distribution
+
+After running `scripts/validate.py`, verify the actual GitHub installation outside
+its checkout with `scripts/verify_installed.py`. Install the chosen GitHub ref into
+a fresh virtual environment, add `pytest>=8,<9` and `jsonschema>=4,<5`, and copy the
+matching commit's `tests/` directory (including schemas and fixtures) outside the
+repository. Then run:
+
+```bash
+python scripts/verify_installed.py --python /path/to/venv/bin/python \
+  --tests /path/to/copied/tests --openssl /path/to/openssl \
+  --expected-commit FULL_COMMIT_SHA --output installed-report.json
+```
+
+The command verifies installed Git provenance, runs the entire suite against
+site-packages, and exercises the console entry point, baseline policies and exports.
+It requires nonempty tests without skips; exits are 0 for passing checks, 1 for
+failed checks, and 2 for invalid inputs or runner errors. Keep separate reports for
+each Python/TLS environment. The source/package runner remains the primary release
+validation command. TLS regressions include authenticated local servers while
+Python's TLS context is deliberately unavailable.

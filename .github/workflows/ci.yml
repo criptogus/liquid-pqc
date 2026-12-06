@@ -19,17 +19,21 @@ jobs:
       - run: python -m build
   tls-and-package:
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.12', '3.14']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.python }}
       - run: brew install openssl@3
       - run: python -m pip install '.[test]'
       - run: python scripts/validate.py --openssl "$(brew --prefix openssl@3)/bin/openssl" --output validation-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: validation-report
+          name: validation-report-${{ matrix.python }}
           path: validation-report.json
           if-no-files-found: error
