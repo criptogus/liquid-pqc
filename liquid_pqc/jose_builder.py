@@ -1,9 +1,10 @@
 """Shared, sequential state for the supported JOSE builders and their entry handles."""
 from dataclasses import dataclass, field
+from .jose_parameters import ByteLiteral, crit_options, valid_critical, valid_parameters, configuration_evidence
 from .javascript_crypto import (JWT_SETTERS, RSA_SIGNATURES, EC_SIGNATURES,
                                 RSA_ENCRYPTION, ECDH_ALGORITHMS)
 
-GENERAL_METHODS = {'addSignature', 'addRecipient', 'done', 'setAdditionalAuthenticatedData'}
+GENERAL_METHODS = {'addSignature', 'addRecipient', 'done', 'setAdditionalAuthenticatedData', 'setKeyManagementParameters'}
 SIGNING_ALGORITHMS = RSA_SIGNATURES | EC_SIGNATURES | {
     'HS256', 'HS384', 'HS512', 'EdDSA', 'Ed25519', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87',
 }
@@ -24,6 +25,21 @@ class JoseBuilder:
     header_sources: dict = field(default_factory=dict)
     parent: object = field(default=None, repr=False)
     entries: list = field(default_factory=list, repr=False)
+    options: dict = field(default_factory=dict)
+    parameters: object = None
+
+    def remember(self, value):
+        if isinstance(value, (dict, list, ByteLiteral)):
+            if id(value) in self.header_sources:
+                return
+            self.header_sources[id(value)] = value
+            for item in (value.values() if isinstance(value, dict) else value if isinstance(value, list) else []):
+                self.remember(item)
+
+    def evidence(self, index, terminal_options):
+        entry = self.root().entries[index] if index is not None else self
+        options = entry.options if index is not None else terminal_options
+        return configuration_evidence(entry.parameters, options)
 
     def root(self):
         return self.parent if self.parent is not None else self
@@ -38,11 +54,12 @@ class JoseBuilder:
         if root.kind in {'GeneralSign', 'GeneralEncrypt'}:
             add = 'addSignature' if root.kind == 'GeneralSign' else 'addRecipient'
             if method == add:
-                # Optional nonempty/dynamic options can alter critical-header handling.
-                if not 1 <= len(arguments) <= 2 or (len(arguments) == 2 and arguments[1] != {}):
+                options = arguments[1] if len(arguments) == 2 else {}
+                if not 1 <= len(arguments) <= 2 or crit_options(options) is None:
                     self.invalidate()
                     return self
-                child = JoseBuilder('Signature' if add == 'addSignature' else 'Recipient', parent=root)
+                child = JoseBuilder('Signature' if add == 'addSignature' else 'Recipient', parent=root, options=options)
+                child.remember(options)
                 root.entries.append(child)
                 return child
             if method == 'done':
@@ -56,6 +73,14 @@ class JoseBuilder:
 
     def configure(self, method, arguments):
         if not self.valid:
+            return
+        if method == 'setKeyManagementParameters':
+            if (self.kind not in {'CompactEncrypt', 'FlattenedEncrypt', 'EncryptJWT', 'Recipient'} or
+                    self.parameters is not None or len(arguments) != 1 or not isinstance(arguments[0], dict)):
+                self.invalidate()
+                return
+            self.parameters = arguments[0]
+            self.remember(self.parameters)
             return
         supported = {'setProtectedHeader'}
         if self.kind == 'GeneralSign':
@@ -74,7 +99,7 @@ class JoseBuilder:
             if any(set(header) & set(previous) for previous in self.headers.values()):
                 self.invalidate()  # JOSE header buckets must be disjoint, even for equal values.
                 return
-            self.header_sources[id(header)] = header
+            self.remember(header)
             self.headers[method] = header.copy()
         elif not (self.kind in {'SignJWT', 'EncryptJWT'} and method in JWT_SETTERS):
             self.invalidate()
@@ -89,7 +114,7 @@ class JoseBuilder:
             return None
         return header
 
-    def resolved_entries(self, escaped):
+    def resolved_entries(self, escaped, terminal_options=None):
         """Preflight the entire operation before yielding any crypto evidence."""
         root = self.root()
         general = root.kind in {'GeneralSign', 'GeneralEncrypt'}
@@ -97,7 +122,12 @@ class JoseBuilder:
             if self.header_sources.keys() & escaped.keys():
                 self.invalidate()
             header = self.combined_header()
-            return [(None, self.headers, header)] if header is not None else []
+            signing = self.kind in {'SignJWT', 'CompactSign', 'FlattenedSign'}
+            if header is None or not valid_critical(self.headers, terminal_options, signing, self.kind in {'SignJWT', 'CompactSign'}):
+                return []
+            if not signing and not valid_parameters(self.parameters, header):
+                return []
+            return [(None, self.headers, header)]
         if not root.valid or not root.entries or root.header_sources.keys() & escaped.keys():
             return []
         resolved = []
@@ -115,16 +145,6 @@ class JoseBuilder:
             if root.kind == 'GeneralSign':
                 if header['alg'] not in SIGNING_ALGORITHMS:
                     return []
-                protected = entry.headers.get('setProtectedHeader', {})
-                unprotected = entry.headers.get('setUnprotectedHeader', {})
-                if 'crit' in unprotected or 'b64' in unprotected:
-                    return []
-                if type(protected.get('b64', True)) is not bool:
-                    return []
-                if 'crit' in protected and (protected['crit'] != ['b64'] or 'b64' not in protected):
-                    return []
-                if protected.get('b64') is False and protected.get('crit') != ['b64']:
-                    return []
             else:
                 if not isinstance(header.get('enc'), str) or header['enc'] not in ENCRYPTION_ALGORITHMS:
                     return []
@@ -132,8 +152,10 @@ class JoseBuilder:
                     return []
                 if len(root.entries) > 1 and header['alg'] in {'dir', 'ECDH-ES'}:
                     return []
-                if 'crit' in header:
-                    return []  # Custom critical encryption parameters are not modeled.
+                if not valid_parameters(entry.parameters, header):
+                    return []
+            if not valid_critical(buckets, entry.options, root.kind == 'GeneralSign'):
+                return []
             resolved.append((index, buckets, header))
         if root.kind == 'GeneralEncrypt':
             if len({header['enc'] for _, _, header in resolved}) != 1:

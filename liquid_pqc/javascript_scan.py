@@ -12,11 +12,12 @@ import tree_sitter_typescript
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from .python_scan import Observation, PEM
+from .jose_parameters import ByteLiteral, contains_escaped
 from .jose_builder import JoseBuilder, HEADER_METHODS, GENERAL_METHODS
 from .javascript_crypto import (JOSE_BUILDERS, JOSE_SUBPATHS, JWT_SETTERS,
                                 jose_algorithm, jose_calls, webcrypto_calls)
 
-JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v4'
+JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v5'
 JAVASCRIPT_EXTENSIONS = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'}
 PARSER_PROFILE = {'tree-sitter': '0.23.2', 'javascript': '0.23.1', 'typescript': '0.23.2'}
 MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken', 'jose': 'jose'}
@@ -96,7 +97,8 @@ def canonical(node):
 class Analyzer:
     def __init__(self):
         self.bindings = {'require': 'require', 'crypto': 'webcrypto',
-                         'globalThis': 'global', 'window': 'global', 'self': 'global'}
+                         'globalThis': 'global', 'window': 'global', 'self': 'global',
+                         'Uint8Array': 'global.Uint8Array', 'TextEncoder': 'global.TextEncoder'}
         self.constants = {}
         self.observations = []
         self.invalid = set()
@@ -129,9 +131,31 @@ class Analyzer:
             return None
         if node.type == 'identifier':
             value = self.constants.get(text(node))
-            return None if id(value) in self.escaped_literals else value
+            return None if contains_escaped(value, self.escaped_literals) else value
         if node.type in {'as_expression', 'satisfies_expression', 'non_null_expression', 'parenthesized_expression'}:
             return self.literal(children(node)[0])
+        if node.type == 'member_expression':
+            parent = self.literal(field(node, 'object'))
+            return parent.get(text(field(node, 'property'))) if isinstance(parent, dict) else None
+        if node.type == 'new_expression' and self.resolve(field(node, 'constructor')) == 'global.Uint8Array':
+            args = children(field(node, 'arguments'))
+            value = self.literal(args[0]) if len(args) == 1 else 0 if not args else None
+            if type(value) in {int, float} and 0 <= value <= 4096 and value == int(value):
+                return ByteLiteral(bytes(int(value)))
+            if isinstance(value, list) and len(value) <= 4096 and all(type(v) in {int, float} and 0 <= v <= 255 and v == int(v) for v in value):
+                return ByteLiteral(bytes(int(v) for v in value))
+            return None
+        if node.type == 'call_expression':
+            function = field(node, 'function')
+            receiver = field(function, 'object')
+            args = children(field(node, 'arguments'))
+            if (function and function.type == 'member_expression' and text(field(function, 'property')) == 'encode' and
+                    receiver and receiver.type == 'new_expression' and self.resolve(field(receiver, 'constructor')) == 'global.TextEncoder' and
+                    not children(field(receiver, 'arguments')) and len(args) == 1):
+                value = self.literal(args[0])
+                if isinstance(value, str) and not any(0xD800 <= ord(char) <= 0xDFFF for char in value):
+                    encoded = value.encode('utf-8', errors='replace')
+                    return ByteLiteral(encoded) if len(encoded) <= 4096 else None
         if node.type in {'true', 'false'}:
             return node.type == 'true'
         if node.type == 'number':
@@ -141,6 +165,16 @@ class Analyzer:
             except ValueError:
                 return None
         if node.type == 'array':
+            expect_value = True
+            for child in node.children:
+                if child.type in {'[', ']', 'comment'}:
+                    continue
+                if child.type == ',':
+                    if expect_value:
+                        return None  # Array holes are not literal values.
+                    expect_value = True
+                else:
+                    expect_value = False
             return [self.literal(c) for c in children(node)]
         if node.type == 'object':
             result = {}
@@ -153,7 +187,10 @@ class Analyzer:
                 key = field(pair, 'key')
                 if key.type not in {'property_identifier', 'string', 'number'}:
                     return None  # A computed key could overwrite a known property.
-                result[string_value(key) or text(key)] = self.literal(field(pair, 'value'))
+                name = string_value(key) or text(key)
+                if name == '__proto__':
+                    return None
+                result[name] = self.literal(field(pair, 'value'))
             return result
         return string_value(node)
 
@@ -212,8 +249,8 @@ class Analyzer:
                     target = field(target, 'object')
                 for name in pattern_names(target):
                     self.invalid.add(name)
-                    if name in {'crypto', 'globalThis', 'window', 'self'}:
-                        self.invalid.update({'crypto', 'globalThis', 'window', 'self'})
+                    if name in {'crypto', 'globalThis', 'window', 'self', 'Uint8Array', 'TextEncoder'}:
+                        self.invalid.update({'crypto', 'globalThis', 'window', 'self', 'Uint8Array', 'TextEncoder'})
                     self.bindings[name] = None
                     self.constants[name] = None
 
@@ -295,7 +332,8 @@ class Analyzer:
                 if any(arg.type == 'spread_element' for arg in args):
                     state.invalidate()
                 if method == terminal:
-                    entries = state.resolved_entries(self.escaped_literals)
+                    terminal_options = values[1] if len(values) == 2 else {} if len(values) == 1 or general else None
+                    entries = state.resolved_entries(self.escaped_literals, terminal_options)
                     if (general and not args) or (not general and args):
                         fields = [('alg', 'signature')] if signing else [('alg', 'management'), ('enc', 'content')]
                         for index, buckets, header in entries:
@@ -303,6 +341,7 @@ class Analyzer:
                                 rule = jose_algorithm(header.get(key), context)
                                 if rule:
                                     detail = (key, header.get(key), next(bucket for bucket, values in buckets.items() if key in values))
+                                    detail = (detail, state.evidence(index, terminal_options))
                                     if general:
                                         detail = (index, detail)
                                     self.emit(rule, node, 'jose.' + root.kind + '.' + method,
@@ -311,7 +350,7 @@ class Analyzer:
                     self.builder_values[node.id] = state.step(method, values)
         if api is None and not (function and function.type == 'member_expression' and self.builder(field(function, 'object'))):
             for value in values:
-                if isinstance(value, (dict, list)):
+                if isinstance(value, (dict, list, ByteLiteral)):
                     self.escaped_literals[id(value)] = value
                     for builder in self.builders.values():
                         if id(value) in builder.header_sources:

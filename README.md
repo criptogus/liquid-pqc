@@ -411,7 +411,7 @@ Fingerprints include the resolved algorithm and its protected/unprotected header
 bucket, while SARIF points to the terminal call. Moving an algorithm between header
 buckets is therefore a baseline change even when the terminal statement is unchanged.
 
-The v4 JS/TS policy changes the baseline profile. Review and regenerate older
+The v5 JS/TS policy changes the baseline profile. Review and regenerate older
 baselines explicitly; existing findings remain visible in baseline comparisons and
 SARIF. No additional runtime dependencies are needed for this extension.
 
@@ -462,9 +462,8 @@ not changed by later additions.
 These checks follow the official
 [GeneralSign API](https://github.com/panva/jose/blob/main/src/jws/general/sign.ts)
 and [GeneralEncrypt API](https://github.com/panva/jose/blob/main/src/jwe/general/encrypt.ts).
-Support is bounded: entry options must be omitted or a literal empty object;
-custom critical parameters, `setKeyManagementParameters`, unknown algorithms and
-unsupported methods remain unresolved. The scanner does not fully validate keys,
+Support is bounded: options and key-management inputs must satisfy the static
+checks below; unknown algorithms and unsupported methods remain unresolved. The scanner does not fully validate keys,
 header constraints, argument types or runtime/library-version support. Supported
 algorithms without an existing risk rule do not create findings; this is not a
 claim that they are quantum-safe.
@@ -475,3 +474,70 @@ entries remain represented in fingerprints. Adding/removing/reordering affected
 entries can change the aggregate identity. Comment/formatting changes and line moves
 preserve it. SARIF points to the actual terminal call, and baseline comparisons keep
 existing risks visible alongside newly detected ones.
+
+
+### Key-management parameters and critical extensions
+
+`setKeyManagementParameters` is supported on `CompactEncrypt`, `FlattenedEncrypt`,
+`EncryptJWT` and individual `GeneralEncrypt` recipient handles. It is not a parent
+`GeneralEncrypt` method or a signing method. Parameters are separate from JOSE
+headers: `alg`, `enc` and `crit` inside a parameter object never select an algorithm.
+Repeated setters, unknown objects, spreads and unsupported fields suppress inference.
+
+The bounded parameter checks follow the
+[jose key-management implementation](https://github.com/panva/jose/blob/main/src/lib/key_management.ts):
+
+- ECDH-ES variants accept raw `apu`/`apv` bytes; explicitly supplied values must be
+  distinct. Mixing header party-info with raw parameters remains unresolved.
+- PBES2 accepts a positive safe-integer `p2c` and an optional `p2s` of at least 8 bytes.
+- AES-GCM key wrapping accepts a 12-byte `iv`.
+- Empty parameters are accepted for other supported encryption algorithms. Fields
+  belonging to another family, opaque `epk` inputs and collisions with generated
+  header fields remain unresolved. Conservative collision checks may reject setups
+  that a particular library version could overwrite successfully.
+
+Static bytes are recognized from unshadowed `new Uint8Array()`, a literal integer
+length, a literal byte array, or `new TextEncoder().encode(literalString)`. Simple
+`const` aliases of byte values and constructors work. Values are limited to 4096 bytes; sparse arrays, dynamic data,
+constructor overrides and surrogate escape sequences remain unresolved. These are
+syntax-only models: no constructors, randomness or inspected code execute. Explicit
+salts/IVs in examples are scanner inputs, not recommended cryptographic practice.
+
+```typescript
+import { GeneralEncrypt } from 'jose';
+const message = new GeneralEncrypt(payload)
+  .setProtectedHeader({ enc: 'A256GCM', crit: ['profile'], profile: 'v1' });
+const recipient = message.addRecipient(publicKey, { crit: { profile: true } });
+recipient.setUnprotectedHeader({ alg: 'ECDH-ES' });
+recipient.setKeyManagementParameters({ apu: new TextEncoder().encode('sender') });
+await message.encrypt(); // ECDH at the terminal call.
+```
+
+For single-entry builders, `crit` options belong to `sign(key, options)` or
+`encrypt(key, options)`. General builders take them separately for each
+`addSignature(key, options)` or `addRecipient(key, options)`. Builder options are
+limited to a literal `{ crit: { extension: boolean } }` (or an empty object),
+including resolved `const` objects and direct property reads.
+
+The scanner models the library's
+[critical-header checks](https://github.com/panva/jose/blob/main/src/lib/validate.ts):
+`crit` must be protected, nonempty, contain unique nonempty names, and refer to
+recognized, statically present extension values. An option value of `true` requires
+that extension to be protected; `false` allows it in any header bucket, but does not
+make it optional. JWS built-in `b64` recognition remains protection-required even
+if options specify `false`. Unencoded payloads remain unsupported on compact/JWT
+signers. General signatures must still agree on `b64`, and each entry must recognize
+its own critical parameters. Unknown extension values, dynamic recognition maps and
+invalid sibling entries suppress inference for the operation.
+
+Direct jose verification/decryption functions validate the static shape of `crit`
+options alongside explicit algorithm allowlists. The scanner does not decode tokens
+or verify whether a runtime token's critical headers are valid. Recognition does
+not establish that an application implements an extension's semantics; it does not
+create an additional vulnerability finding by itself.
+
+Parameter and option objects (including nested references) participate in escape
+checks. Fingerprints include their resolved static configuration; byte evidence is
+represented by length and a digest rather than raw byte contents. Existing v4
+baselines are incompatible with this v5 policy and require explicit review and
+regeneration. No new runtime dependencies are required.
