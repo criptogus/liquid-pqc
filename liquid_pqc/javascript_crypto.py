@@ -3,6 +3,7 @@
 These helpers consume resolved literal arguments, never source text or runtime code.
 """
 from .jose_parameters import crit_options
+from .jose_imports import UNRESOLVED_KEY
 
 RSA_SIGNATURES = {'RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512'}
 EC_SIGNATURES = {'ES256', 'ES384', 'ES512', 'ES256K'}
@@ -55,7 +56,7 @@ def jose_algorithm(value, context):
     return None
 
 
-def jose_calls(api, values):
+def jose_calls(api, values, key_metadata=None):
     """Yield rule and resolved algorithm evidence for supported function calls."""
     if not api or not api.startswith('jose.'):
         return
@@ -66,6 +67,14 @@ def jose_calls(api, values):
         if rule:
             yield rule, values[0]
     elif method in {'importSPKI', 'importPKCS8', 'importX509', 'importJWK'}:
+        def known(value):
+            if isinstance(value, dict):
+                return all(known(item) for item in value.values())
+            if isinstance(value, list):
+                return all(known(item) for item in value)
+            return value is not None
+        if key_metadata == UNRESOLVED_KEY and all(known(value) for value in values):
+            return  # Fully literal malformed/unsupported imports are not crypto evidence.
         algorithm = values[1] if len(values) >= 2 else (values[0].get('alg') if values and isinstance(values[0], dict) and method == 'importJWK' else None)
         rule = jose_algorithm(algorithm, 'import')
         if method == 'importJWK' and values and isinstance(values[0], dict) and values[0].get('kty') == 'oct':

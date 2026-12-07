@@ -168,7 +168,7 @@ def scan_code(root: str, *, exclude_files=()) -> CodeScanResult:
                 rules = {rule.id: rule for rule in RULES}
                 for observation in observations:
                     rule = rules[observation.rule_id]
-                    snippet = ("[private key redacted]" if rule.id == "PEM-RSA-KEY" else
+                    snippet = ("[private key redacted]" if rule.id == "PEM-RSA-KEY" or observation.redacted else
                                lines[observation.line - 1].strip()[:160])
                     identity = [rule.id, rule.severity, rel, observation.evidence]
                     fingerprint = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()

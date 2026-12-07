@@ -1,4 +1,5 @@
 """Metadata for statically resolved JOSE-generated keys; never key material."""
+from __future__ import annotations
 from dataclasses import dataclass
 
 
@@ -7,6 +8,8 @@ class KeyObject:
     algorithm: str
     kind: str
     curve: str = ''
+    usages: tuple | None = None
+    bits: int = 0
 
 
 def generated_pair(arguments):
@@ -44,6 +47,19 @@ def compatible_key(key, header, signing):
     if not isinstance(key, KeyObject):
         return True
     algorithm = header.get('alg', '')
+    if key.kind == 'secret':
+        if signing:
+            return algorithm in {'HS256', 'HS384', 'HS512'} and key.bits >= int(algorithm[2:])
+        sizes = {'A128GCM': 128, 'A192GCM': 192, 'A256GCM': 256, 'A128CBC-HS256': 256, 'A192CBC-HS384': 384, 'A256CBC-HS512': 512}
+        if algorithm == 'dir':
+            return key.bits == sizes.get(header.get('enc'))
+        if algorithm in {'A128KW', 'A192KW', 'A256KW', 'A128GCMKW', 'A192GCMKW', 'A256GCMKW'}:
+            return key.bits == int(algorithm[1:4])
+        return algorithm in {'PBES2-HS256+A128KW', 'PBES2-HS384+A192KW', 'PBES2-HS512+A256KW'} and key.bits > 0
+    if key.usages is not None and signing and 'sign' not in key.usages:
+        return False
+    if key.usages is not None and algorithm.startswith('RSA-OAEP') and 'encrypt' not in key.usages:
+        return False
     if key.kind != ('private' if signing else 'public'):
         return False
     if algorithm.startswith('ECDH-ES'):

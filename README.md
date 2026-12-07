@@ -414,7 +414,7 @@ Fingerprints include the resolved algorithm and its protected/unprotected header
 bucket, while SARIF points to the terminal call. Moving an algorithm between header
 buckets is therefore a baseline change even when the terminal statement is unchanged.
 
-The v6 JS/TS policy changes the baseline profile. Review and regenerate older
+The v7 JS/TS policy changes the baseline profile. Review and regenerate older
 baselines explicitly; existing findings remain visible in baseline comparisons and
 SARIF. No additional runtime dependencies are needed for this extension.
 
@@ -542,7 +542,7 @@ create an additional vulnerability finding by itself.
 Parameter and option objects (including nested references) participate in escape
 checks. Fingerprints include their resolved static configuration; byte evidence is
 represented by length and a digest rather than raw byte contents. Older
-baselines are incompatible with the current v6 policy and require explicit review and
+baselines are incompatible with the current v7 policy and require explicit review and
 regeneration. No new runtime dependencies are required.
 
 ### Generated key objects and ephemeral ECDH keys
@@ -573,7 +573,7 @@ applies to each GeneralEncrypt recipient; an incompatible entry suppresses the
 whole operation. Known generated keys are checked against signing/encryption
 headers, but never supply a missing `alg`.
 
-This is bounded source analysis, not runtime key validation. Imported keys,
+This is bounded source analysis, not runtime key validation. Imports outside the supported literal formats described below,
 Node KeyObjects, WebCrypto-produced keys, unawaited promises, callbacks, dynamic
 properties, and interprocedural key flows are not resolved as key provenance.
 External keys still permit the existing explicit-header detection when no `epk`
@@ -582,7 +582,7 @@ Generation calls retain their independent findings even when a later operation
 is unresolved. Runtime support and successful cryptographic execution are not
 established by these findings.
 
-Key metadata participates in stable fingerprints. This v6 analysis policy requires
+Key metadata participates in stable fingerprints. This v7 analysis policy requires
 review and regeneration of older baselines. No new runtime dependencies are added.
 
 
@@ -607,3 +607,49 @@ failed checks, and 2 for invalid inputs or runner errors. Keep separate reports 
 each Python/TLS environment. The source/package runner remains the primary release
 validation command. TLS regressions include authenticated local servers while
 Python's TLS context is deliberately unavailable.
+
+
+### Imported JOSE keys
+
+Awaited `importJWK`, `importPKCS8`, and `importSPKI` calls now propagate key metadata
+through the same supported const aliases, object containers and destructuring.
+Main-module and `jose/key/import` named/namespace imports are recognized. No source
+code is executed and no key files are read from paths mentioned in inspected code.
+
+- JWK: literal RSA, EC (P-256/P-384/P-521), and OKP (X25519/Ed25519) public/private
+  material is parsed and checked for the supported algorithm. EC/OKP private and
+  public components must agree; RSA private imports require complete CRT fields.
+  Multiprime RSA is unresolved. RSA inference is bounded to 2048–8192 bits.
+- PKCS8/SPKI: literal, unencrypted, canonical PEM key material is parsed locally
+  using the existing cryptography dependency. Labels, encoding, key kind, curve
+  and algorithm must agree. PEM input is bounded to 16 KiB. Certificates,
+  traditional PKCS1/SEC1 PEM, encrypted keys and noncanonical encodings are outside
+  this provenance analysis.
+- `importJWK` uses an explicit algorithm argument or falls back to `jwk.alg` when
+  the argument is omitted. Supported asymmetric imports validate `key_ops` and
+  `ext`; literal `extractable` options may override `ext`. Operation usage is
+  checked separately, including `deriveBits` for an ephemeral private key.
+- `oct` JWK imports return raw symmetric bytes, not asymmetric CryptoKeys. The
+  scanner tracks only their length (at most 4096 decoded bytes), checks compatible
+  symmetric operations, and never treats them as `epk`. Their `alg` metadata does
+  not select an asymmetric algorithm. As in jose's import adapter, asymmetric
+  `use` metadata does not override the selected CryptoKey algorithm.
+
+Malformed, unsupported or unresolved recognized imports do not become trusted
+key provenance. Unawaited imports remain promises. Fully literal invalid imports
+also suppress import-algorithm findings; dynamic material can retain existing
+explicit algorithm hints, which are not proof of a successful import. Unrelated
+external key values retain the prior explicit-header analysis. Missing headers
+are never filled from key metadata. Unknown calls and mutations retain the bounded
+escape/invalidation behavior; interprocedural imports remain outside scope.
+
+Imported private ECDH keys can supply `epk`, with recipient curve checks and
+whole-operation validation for general builders. Public keys cannot sign or act
+as ephemeral private keys. Static validation does not establish runtime algorithm
+availability or successful encryption/signing.
+
+Import source snippets are conservatively redacted. Private-key literals sharing
+a line with another observation are also redacted. JS/TS evidence uses source
+structure digests rather than retaining raw key strings, and propagated evidence
+contains only algorithm, kind, curve, usages and symmetric bit length. The v7
+profile requires review and regeneration of older baselines.

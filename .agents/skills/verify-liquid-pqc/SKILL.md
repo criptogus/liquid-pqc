@@ -28,3 +28,12 @@ and an explicit expected commit using matching copied tests outside the checkout
 For the Apple LibreSSL regression, run both the actual Apple Python 3.9 environment
 and a modern OpenSSL-linked Python; record provenance and separate reports. Branch
 validation does not establish that main already contains an unmerged fix.
+
+
+For imported JOSE keys, require the installed-wheel import check and the
+GitHub-installed check in both Python environments. Cover actual literal key
+material, format/type/curve and key_ops mismatches, oct byte lengths, unresolved
+or unawaited imports, examples, shadows, escapes, and private-material redaction
+in observations, JSON snippets and exports. Do not treat explicit algorithm hints
+on dynamic imports as validated key provenance. Keep the supported format/size
+bounds documented and advance the JS analysis profile when semantics change.
