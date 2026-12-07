@@ -37,3 +37,11 @@ or unawaited imports, examples, shadows, escapes, and private-material redaction
 in observations, JSON snippets and exports. Do not treat explicit algorithm hints
 on dynamic imports as validated key provenance. Keep the supported format/size
 bounds documented and advance the JS analysis profile when semantics change.
+
+
+For importX509 changes, require the installed-wheel X509 smoke check and validate
+GitHub-installed builds on both runtimes. Cover certificate vs SPKI labels, subject
+vs issuer key algorithms, v1/v3 parsing, public-only key restrictions, wrong curves,
+malformed/oversized/trailing material and algorithm OIDs. Certificate parsing is
+key extraction, not chain, signature, expiry, hostname or usage-extension trust
+validation. Keep this distinction explicit in tests and documentation.

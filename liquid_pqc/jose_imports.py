@@ -6,12 +6,13 @@ unresolved; this is deliberately narrower than every runtime's import behavior.
 import base64
 import binascii
 import re
+from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import ec, rsa, ed25519, x25519
 from .jose_keys import KeyObject, generated_pair
 
-IMPORT_METHODS = {'importJWK', 'importPKCS8', 'importSPKI'}
+IMPORT_METHODS = {'importJWK', 'importPKCS8', 'importSPKI', 'importX509'}
 UNRESOLVED_KEY = KeyObject('', 'unresolved')
 CURVES = {'P-256': ec.SECP256R1, 'P-384': ec.SECP384R1, 'P-521': ec.SECP521R1}
 CURVE_NAMES = {'secp256r1': 'P-256', 'secp384r1': 'P-384', 'secp521r1': 'P-521'}
@@ -84,15 +85,69 @@ def _jwk_material(jwk):
     return key, kind
 
 
+def _der_field(data, offset):
+    """Read one bounded DER field; preserve the original SPKI algorithm OID."""
+    if offset + 2 > len(data):
+        raise ValueError('Truncated DER field')
+    tag, size = data[offset], data[offset + 1]
+    start = offset + 2
+    if size & 0x80:
+        count = size & 0x7f
+        if not 1 <= count <= 4 or start + count > len(data) or data[start] == 0:
+            raise ValueError('Invalid DER length')
+        size = int.from_bytes(data[start:start + count], 'big')
+        if size < 128:
+            raise ValueError('Noncanonical DER length')
+        start += count
+    if start + size > len(data):
+        raise ValueError('Truncated DER value')
+    return tag, start, start + size
+
+
+def _certificate_spki(der):
+    # cryptography validates certificate structure, not chain or signature trust.
+    cert = x509.load_der_x509_certificate(der)
+    if cert.public_bytes(ser.Encoding.DER) != der:
+        raise ValueError('Noncanonical certificate')
+    tag, start, end = _der_field(der, 0)
+    if tag != 0x30 or end != len(der):
+        raise ValueError('Invalid certificate sequence')
+    tag, start, end = _der_field(der, start)
+    if tag != 0x30:
+        raise ValueError('Invalid certificate body')
+    body = der[start:end]
+    offset = 0
+    if body and body[0] == 0xa0:
+        offset = _der_field(body, offset)[2]  # Optional explicit version.
+    for _ in range(5):  # Serial, signature, issuer, validity, subject.
+        offset = _der_field(body, offset)[2]
+    tag, spki_start, end = _der_field(body, offset)
+    if tag != 0x30:
+        raise ValueError('Invalid certificate SPKI')
+    spki = body[offset:end]
+    tag, algorithm_start, _ = _der_field(body, spki_start)
+    if tag != 0x30:
+        raise ValueError('Invalid SPKI algorithm')
+    tag, oid_start, oid_end = _der_field(body, algorithm_start)
+    # WebCrypto requires rsaEncryption, not restricted RSA-PSS subject keys.
+    if tag != 0x06 or body[oid_start:oid_end] not in {
+            bytes.fromhex('2a864886f70d010101'), bytes.fromhex('2a8648ce3d0201'),
+            bytes.fromhex('2b6570'), bytes.fromhex('2b656e')}:
+        raise ValueError('Unsupported SPKI algorithm')
+    return spki
+
+
 def _pem_material(value, method):
     if not isinstance(value, str) or len(value) > 16384:
         raise ValueError('Unresolved PEM')
     private = method == 'importPKCS8'
-    label = 'PRIVATE KEY' if private else 'PUBLIC KEY'
+    label = 'CERTIFICATE' if method == 'importX509' else 'PRIVATE KEY' if private else 'PUBLIC KEY'
     match = re.fullmatch(r'-----BEGIN ' + label + r'-----\s+([A-Za-z0-9+/=\s]+)-----END ' + label + r'-----\s*', value)
     if not match:
         raise ValueError('Wrong PEM format')
     der = base64.b64decode(re.sub(r'\s', '', match.group(1)), validate=True)
+    if method == 'importX509':
+        der = _certificate_spki(der)
     key = ser.load_der_private_key(der, password=None) if private else ser.load_der_public_key(der)
     canonical = (key.private_bytes(ser.Encoding.DER, ser.PrivateFormat.PKCS8, ser.NoEncryption()) if private
                  else key.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo))
