@@ -414,7 +414,7 @@ Fingerprints include the resolved algorithm and its protected/unprotected header
 bucket, while SARIF points to the terminal call. Moving an algorithm between header
 buckets is therefore a baseline change even when the terminal statement is unchanged.
 
-The v7 JS/TS policy changes the baseline profile. Review and regenerate older
+The v8 JS/TS policy changes the baseline profile. Review and regenerate older
 baselines explicitly; existing findings remain visible in baseline comparisons and
 SARIF. No additional runtime dependencies are needed for this extension.
 
@@ -542,7 +542,7 @@ create an additional vulnerability finding by itself.
 Parameter and option objects (including nested references) participate in escape
 checks. Fingerprints include their resolved static configuration; byte evidence is
 represented by length and a digest rather than raw byte contents. Older
-baselines are incompatible with the current v7 policy and require explicit review and
+baselines are incompatible with the current v8 policy and require explicit review and
 regeneration. No new runtime dependencies are required.
 
 ### Generated key objects and ephemeral ECDH keys
@@ -582,7 +582,7 @@ Generation calls retain their independent findings even when a later operation
 is unresolved. Runtime support and successful cryptographic execution are not
 established by these findings.
 
-Key metadata participates in stable fingerprints. This v7 analysis policy requires
+Key metadata participates in stable fingerprints. This v8 analysis policy requires
 review and regeneration of older baselines. No new runtime dependencies are added.
 
 
@@ -622,7 +622,7 @@ code is executed and no key files are read from paths mentioned in inspected cod
   Multiprime RSA is unresolved. RSA inference is bounded to 2048–8192 bits.
 - PKCS8/SPKI: literal, unencrypted, canonical PEM key material is parsed locally
   using the existing cryptography dependency. Labels, encoding, key kind, curve
-  and algorithm must agree. PEM input is bounded to 16 KiB. Certificates,
+  and algorithm must agree. PEM input is bounded to 16 KiB. Certificate handling is described below;
   traditional PKCS1/SEC1 PEM, encrypted keys and noncanonical encodings are outside
   this provenance analysis.
 - `importJWK` uses an explicit algorithm argument or falls back to `jwk.alg` when
@@ -651,5 +651,36 @@ availability or successful encryption/signing.
 Import source snippets are conservatively redacted. Private-key literals sharing
 a line with another observation are also redacted. JS/TS evidence uses source
 structure digests rather than retaining raw key strings, and propagated evidence
-contains only algorithm, kind, curve, usages and symmetric bit length. The v7
+contains only algorithm, kind, curve, usages and symmetric bit length. The v8
 profile requires review and regeneration of older baselines.
+
+
+### X.509 certificate key imports
+
+Awaited `jose.importX509(certificate, algorithm, options)` now participates in the
+same key provenance tracking, including aliases and the `jose/key/import` subpath.
+The scanner accepts one literal PEM `CERTIFICATE` up to 16 KiB, parses its X.509
+structure, and extracts the original subject SPKI. It then applies the existing
+public-key algorithm/curve/size checks. RSA, P-256/P-384/P-521, Ed25519 and X25519
+subject keys are supported within the existing bounds. Restricted RSA-PSS subject
+key OIDs remain unresolved instead of being normalized to ordinary RSA.
+
+Certificate-derived keys are always public: they can be compatible encryption
+recipients but cannot sign or supply a private `epk`. General builders still reject
+an operation with an incompatible recipient. Literal malformed certificates,
+wrong PEM labels, concatenated certificates, trailing content, unknown options,
+and unsupported algorithm/key combinations remain unresolved. Unawaited calls are
+promises. Dynamic imports can retain explicit algorithm hints without establishing
+key provenance; comments and examples do not create import calls.
+
+Like [jose's certificate import adapter](https://github.com/panva/jose/blob/main/src/lib/asn1.ts),
+this analysis extracts keys; it does not authenticate certificates. Issuer signature
+algorithms, certificate expiry, trust chains, hostname matching, revocation and
+certificate usage extensions do not establish or override the imported key's
+algorithm. Parsing an expired or self-signed certificate therefore can still yield
+key metadata. This behavior is separate from the authenticated TLS website scanner.
+No certificate file paths are opened and no trust/network lookups are performed.
+
+Import snippets retain conservative redaction and source-digest evidence. This v8
+analysis profile requires review and regeneration of older baselines. No new
+runtime dependencies are added.

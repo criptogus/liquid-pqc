@@ -20,7 +20,7 @@ from .jose_builder import JoseBuilder, HEADER_METHODS, GENERAL_METHODS
 from .javascript_crypto import (JOSE_BUILDERS, JOSE_SUBPATHS, JWT_SETTERS,
                                 jose_algorithm, jose_calls, webcrypto_calls)
 
-JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v7'
+JAVASCRIPT_ANALYSIS_VERSION = 'javascript-typescript-ast-v8'
 JAVASCRIPT_EXTENSIONS = {'.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'}
 PARSER_PROFILE = {'tree-sitter': '0.23.2', 'javascript': '0.23.1', 'typescript': '0.23.2'}
 MODULES = {'crypto': 'crypto', 'node:crypto': 'crypto', 'jsonwebtoken': 'jsonwebtoken', 'jose': 'jose'}

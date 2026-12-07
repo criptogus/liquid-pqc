@@ -192,6 +192,32 @@ source.write_text("import * as j from 'jose'; const key=await j.importJWK({kty:'
 assert scan_code('js-source').findings == []
 """
                     run('installed_wheel_jose_imported_keys', [python, '-c', code], work)
+                    code = """
+import json
+from pathlib import Path
+from datetime import datetime, timedelta, timezone
+from cryptography import x509
+from cryptography.x509.oid import NameOID
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives import serialization as ser, hashes
+from liquid_pqc.code_scan import scan_code
+key = ec.generate_private_key(ec.SECP256R1())
+name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Installed X509 fixture')])
+now = datetime.now(timezone.utc)
+cert = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now-timedelta(days=2)).not_valid_after(now-timedelta(days=1)).sign(key, hashes.SHA256())
+pem = cert.public_bytes(ser.Encoding.PEM).decode()
+source = Path('js-source/app.tsx')
+prefix = "import * as j from 'jose'; const recipient=await j.importX509("+json.dumps(pem)+",'ECDH-ES'); const pair=await j.generateKeyPair('ECDH-ES');\\n"
+operation = "new j.CompactEncrypt(data).setProtectedHeader({alg:'ECDH-ES',enc:'A256GCM'}).setKeyManagementParameters({epk:pair.privateKey}).encrypt(recipient);"
+source.write_text(prefix+operation)
+result = scan_code('js-source')
+assert result.status == 'complete' and any(f.rule_id=='ECDH' and f.line==2 for f in result.findings)
+source.write_text(prefix+operation.replace('epk:pair.privateKey','epk:recipient'))
+assert not any(f.line==2 for f in scan_code('js-source').findings)
+source.write_text("import * as j from 'jose'; const key=await j.importX509('example','RS256'); new j.SignJWT({}).setProtectedHeader({alg:'RS256'}).sign(key);")
+assert scan_code('js-source').findings == []
+"""
+                    run('installed_wheel_jose_x509', [python, '-c', code], work)
     failed = sum(c['exit_code'] != 0 for c in checks)
     report = {'checks': checks, 'total': len(checks), 'failed': failed, 'passed': len(checks) - failed}
     args.output.parent.mkdir(parents=True, exist_ok=True)
